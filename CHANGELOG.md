@@ -2,6 +2,26 @@
 
 本專案遵循語意化版本。以下記錄各版本的實際變更。
 
+## v0.6.1
+
+**主題：個別防護開關一看就懂**
+
+### 變更
+
+- 「個別 App 防護」每一列的開關上方新增狀態文字：開啟＝「有防護」、關閉＝「排除防護」。
+- 頁首說明改為「開啟開關＝有防護（走 KuiesBlock VPN）；關閉＝排除防護（完全略過 VPN，改用系統網路）。」
+- 「已排除」分頁改名為「已排除防護 (N)」，空狀態為「目前沒有排除防護的 App」。
+- 選單與確認對話框改為「恢復全部防護？」／「所有 App 都會恢復為有防護，並清除個別排除設定。」
+- 僅調整文字與版面標示，未改排除清單、VPN UID 覆蓋或既有防護行為。
+- `versionName` → `0.6.1`，`versionCode` → `18`。
+
+### 驗證（v0.6.1）
+
+- `:app:testDebugUnitTest` PASS：697 個測試、0 失敗、1 略過。
+- `:app:lintDebug` PASS：0 errors（47 個既有 warnings）。
+- `:app:assembleDebug`、未簽章 `:app:assembleRelease` 建置成功。
+- 實機／emulator 的畫面排版與狀態文字列為 INCONCLUSIVE（本次未執行 instrumented 測試）。
+
 ## v0.6.0
 
 **主題：與系統 Wi-Fi、無線偵錯與私人 DNS 共存**
