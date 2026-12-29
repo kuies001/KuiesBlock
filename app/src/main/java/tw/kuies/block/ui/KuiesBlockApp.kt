@@ -81,7 +81,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private enum class BlockDestination { HOME, SETTINGS, APP_PROTECTION }
+private enum class BlockDestination { HOME, SETTINGS, INTERCEPTION_STRENGTH, APP_PROTECTION }
 
 /** How long 過濾規則已更新 stays on screen after the coordinator really finished. */
 private const val FILTER_SUCCESS_NOTICE_MILLIS = 2_000L
@@ -862,6 +862,8 @@ fun KuiesBlockApp(
                 destination = BlockDestination.APP_PROTECTION
             },
             onOpenSettings = { destination = BlockDestination.SETTINGS },
+            dnsResolvedOutsideTunnel =
+                ProtectionStatusHolder.dnsPath == tw.kuies.block.core.DnsPath.SYSTEM_PRIVATE_DNS,
             modifier = modifier
         )
 
@@ -905,7 +907,20 @@ fun KuiesBlockApp(
             onInstallVerifiedUpdate = { verifiedUpdateFile?.let { launchUpdateInstaller(it) } },
             onOpenInstallPermission = { openInstallPermissionSettings() },
             onDismissUpdateDialog = { dismissUpdateDialog() },
+            onOpenInterceptionStrength = { destination = BlockDestination.INTERCEPTION_STRENGTH },
             onBack = { destination = BlockDestination.HOME },
+            modifier = modifier
+        )
+
+        BlockDestination.INTERCEPTION_STRENGTH -> InterceptionStrengthScreen(
+            status = filterStatus,
+            phase = filterSyncPhase,
+            privateDnsMode = privateDnsMode,
+            protectionState = protectionState,
+            isServiceRunning = KuiesVpnService.isRunning,
+            onSelectMode = { mode -> selectFilterMode(mode) },
+            onSetSourceSelected = { source, selected -> selectFilterSource(source, selected) },
+            onBack = { destination = BlockDestination.SETTINGS },
             modifier = modifier
         )
 

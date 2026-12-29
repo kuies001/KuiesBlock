@@ -257,6 +257,21 @@ object FilterPresentation {
         source.state == SubscriptionState.FAILED
 
     /** The maintainers whose lists are in effect, for the compact attribution line. */
+    /**
+     * The headline of the status card on 攔截強度. Only the state line's real 「生效中」 claim may
+     * produce 「生效中：…」; every other state reads as the stored mode or a loading label.
+     */
+    fun effectiveModeTitle(
+        status: FilterStatus,
+        privateDnsMode: PrivateDnsMode,
+        protectionState: ProtectionState,
+        isServiceRunning: Boolean = false
+    ): String {
+        val mode = modeSummaryLabel(status.mode)
+        val state = stateLabel(status, privateDnsMode, protectionState, isServiceRunning)
+        return if (state.startsWith("本機規則生效中")) "生效中：$mode" else "目前模式：$mode"
+    }
+
     fun sourceAttributionLabel(status: FilterStatus): String? {
         val maintainers = status.sourceStatuses
             .filter { it.enabled }
