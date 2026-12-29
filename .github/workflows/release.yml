@@ -1,0 +1,220 @@
+name: Release
+
+# Manual, owner-triggered release. Only runs from refs/heads/main.
+# Requires GitHub environment "production" with the signing secrets documented in AGENTS.md.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (vMAJOR.MINOR.PATCH); must equal versionName in app/build.gradle.kts on main'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  JAVA_VERSION: '21'
+  ANDROID_PLATFORM: 'platforms;android-37.0'
+  ANDROID_BUILD_TOOLS: 'build-tools;37.0.0'
+  EXPECTED_CERT_SHA256: 'b6f5ccd5b3c8497e8b095db2c653c0dfe5b1c6e9b84b0f67307aad501af3235c'
+  EXPECTED_PACKAGE: 'tw.kuies.block'
+
+jobs:
+  release:
+    name: Verify, sign and publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: production
+    steps:
+      - name: Require main branch
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Release must be dispatched from main (got $GITHUB_REF)"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Validate tag against the project
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag }}"
+          if ! grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' <<<"$TAG"; then
+            echo "::error::tag must be vMAJOR.MINOR.PATCH (got '$TAG')"
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          VNAME="$(sed -nE 's/^[[:space:]]*versionName = "([^"]+)"/\1/p' app/build.gradle.kts | head -1)"
+          VCODE="$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+)/\1/p' app/build.gradle.kts | head -1)"
+          APPID="$(sed -nE 's/^[[:space:]]*applicationId = "([^"]+)"/\1/p' app/build.gradle.kts | head -1)"
+          echo "tag=$TAG versionName=$VNAME versionCode=$VCODE applicationId=$APPID"
+          [ "$VNAME" = "$VERSION" ] || { echo "::error::tag $TAG != versionName $VNAME"; exit 1; }
+          [ -n "$VCODE" ] || { echo "::error::versionCode not found"; exit 1; }
+          [ "$APPID" = "$EXPECTED_PACKAGE" ] || { echo "::error::applicationId $APPID changed"; exit 1; }
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            echo "::error::tag $TAG already exists"
+            exit 1
+          fi
+          PREV_TAG="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>/dev/null || true)"
+          if [ -n "$PREV_TAG" ] && [ "$PREV_TAG" != "null" ]; then
+            PREV_CODE="$(git show "$PREV_TAG:app/build.gradle.kts" 2>/dev/null | sed -nE 's/^[[:space:]]*versionCode = ([0-9]+)/\1/p' | head -1 || true)"
+            echo "previous release: $PREV_TAG (versionCode ${PREV_CODE:-unknown})"
+            if [ -n "$PREV_CODE" ] && [ "$VCODE" -le "$PREV_CODE" ]; then
+              echo "::error::versionCode $VCODE must be greater than previous release $PREV_CODE"
+              exit 1
+            fi
+          fi
+
+      - name: Require a successful CI run for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          COUNT="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}&status=success&per_page=1" --jq '.total_count' 2>/dev/null || echo 0)"
+          if [ "${COUNT:-0}" -lt 1 ]; then
+            echo "::error::CI has no successful run on main for commit $GITHUB_SHA; refusing to release"
+            exit 1
+          fi
+
+      - name: Check signing secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.KUIESBLOCK_KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.KUIESBLOCK_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KUIESBLOCK_KEY_PASSWORD }}
+          STORE_PASSWORD: ${{ secrets.KUIESBLOCK_STORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for pair in "KUIESBLOCK_KEYSTORE_BASE64:$KEYSTORE_B64" "KUIESBLOCK_KEY_ALIAS:$KEY_ALIAS" \
+                      "KUIESBLOCK_KEY_PASSWORD:$KEY_PASSWORD" "KUIESBLOCK_STORE_PASSWORD:$STORE_PASSWORD"; do
+            name="${pair%%:*}"; value="${pair#*:}"
+            if [ -z "$value" ]; then echo "::error::Missing signing secret $name"; missing=1; fi
+          done
+          [ "$missing" -eq 0 ] || exit 1
+
+      - name: Set up JDK
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "$ANDROID_PLATFORM" "$ANDROID_BUILD_TOOLS" "platform-tools"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Unit tests
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Decode signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.KUIESBLOCK_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          chmod 600 "$RUNNER_TEMP/release.jks"
+
+      - name: Build signed release APK
+        env:
+          KUIESBLOCK_KEYSTORE_FILE: ${{ runner.temp }}/release.jks
+          KUIESBLOCK_KEY_ALIAS: ${{ secrets.KUIESBLOCK_KEY_ALIAS }}
+          KUIESBLOCK_KEY_PASSWORD: ${{ secrets.KUIESBLOCK_KEY_PASSWORD }}
+          KUIESBLOCK_STORE_PASSWORD: ${{ secrets.KUIESBLOCK_STORE_PASSWORD }}
+        run: ./gradlew :app:assembleRelease --stacktrace
+
+      - name: Verify APK, create release assets and notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag }}"
+          VERSION="${TAG#v}"
+          APK_OUT="app/build/outputs/apk/release/app-release.apk"
+          [ -f "$APK_OUT" ] || { echo "::error::signed release APK not found at $APK_OUT"; exit 1; }
+          BT="$ANDROID_HOME/build-tools/37.0.0"
+
+          # Signature: must verify and match the pinned production certificate.
+          "$BT/apksigner" verify --print-certs "$APK_OUT" > apksigner.txt 2>&1
+          SHA256_CERT="$(grep -oE '[0-9a-fA-F]{64}' apksigner.txt | head -1 | tr 'A-F' 'a-f')"
+          if [ "$SHA256_CERT" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "::error::signing certificate $SHA256_CERT != expected $EXPECTED_CERT_SHA256 (refusing to publish with a new key)"
+            exit 1
+          fi
+
+          # Package name, versionCode and versionName must match the project.
+          "$BT/aapt2" dump badging "$APK_OUT" > badging.txt
+          head -1 badging.txt
+          PACKAGE_NAME="$(sed -nE "s/^package: name='([^']+)'.*/\1/p" badging.txt | head -1)"
+          BADGE_CODE="$(sed -nE "s/^package: .*versionCode='([0-9]+)'.*/\1/p" badging.txt | head -1)"
+          BADGE_NAME="$(sed -nE "s/^package: .*versionName='([^']+)'.*/\1/p" badging.txt | head -1)"
+          PROJECT_CODE="$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+)/\1/p' app/build.gradle.kts | head -1)"
+          [ "$PACKAGE_NAME" = "$EXPECTED_PACKAGE" ] || { echo "::error::package $PACKAGE_NAME != $EXPECTED_PACKAGE"; exit 1; }
+          [ "$BADGE_CODE" = "$PROJECT_CODE" ] || { echo "::error::APK versionCode $BADGE_CODE != project $PROJECT_CODE"; exit 1; }
+          [ "$BADGE_NAME" = "$VERSION" ] || { echo "::error::APK versionName $BADGE_NAME != $VERSION"; exit 1; }
+
+          # Release notes must exist in CHANGELOG.md.
+          awk -v ver="$TAG" 'index($0, "## " ver)==1 {found=1; next} found && /^## / {exit} found {print}' CHANGELOG.md > changelog-section.md
+          if ! grep -q '[^[:space:]]' changelog-section.md; then
+            echo "::error::CHANGELOG.md has no section for $TAG"
+            exit 1
+          fi
+          { echo "# KuiesBlock $TAG"; echo; cat changelog-section.md; } > release-body.md
+
+          # Assets: exact names the in-app updater looks for.
+          mkdir -p dist
+          ASSET_APK="KuiesBlock-${TAG}.apk"
+          ASSET_SHA="KuiesBlock-${TAG}.sha256"
+          cp "$APK_OUT" "dist/$ASSET_APK"
+          HASH="$(sha256sum "dist/$ASSET_APK" | awk '{print toupper($1)}')"
+          printf '%s  %s\n' "$HASH" "$ASSET_APK" > "dist/$ASSET_SHA"
+          cat "dist/$ASSET_SHA"
+
+          git tag -a "$TAG" -m "KuiesBlock $TAG" "$GITHUB_SHA"
+          git push origin "refs/tags/$TAG"
+          gh release create "$TAG" "dist/$ASSET_APK" "dist/$ASSET_SHA" \
+            --title "KuiesBlock $TAG" --notes-file release-body.md --latest --verify-tag
+
+          # Read back the published release.
+          gh release view "$TAG" --json tagName,isDraft,isPrerelease,assets,url --jq \
+            '{tag: .tagName, draft: .isDraft, prerelease: .isPrerelease, url: .url, assets: [.assets[].name]}' > release-view.json
+          cat release-view.json
+          jq -e --arg a "$ASSET_APK" --arg b "$ASSET_SHA" \
+            '(.draft == false) and (.prerelease == false) and (([.assets[]] | sort) == ([$a, $b] | sort))' \
+            release-view.json > /dev/null
+          echo "release verified"
+
+      - name: Remove temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks" apksigner.txt badging.txt
+
+      - name: Upload release verification artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-verification
+          path: |
+            release-body.md
+            release-view.json
+            dist/KuiesBlock-*.sha256
+          if-no-files-found: warn
+          retention-days: 14

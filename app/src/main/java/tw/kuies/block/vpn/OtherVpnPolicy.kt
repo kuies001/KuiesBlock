@@ -88,9 +88,9 @@ object OtherVpnProbe {
             ?: return OtherVpnState.UNKNOWN
         val active = manager.activeNetwork ?: return OtherVpnState.UNKNOWN
         val capabilities = manager.getNetworkCapabilities(active) ?: return OtherVpnState.UNKNOWN
-        // Owner UID is only reported from Android 10 on; below that the "our own tunnel" question is
+        // Owner UID is only reported from Android 11 on; below that the "our own tunnel" question is
         // answered by `ourTunnelRunning` alone.
-        val ownerUid = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val ownerUid = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             capabilities.ownerUid.takeIf { it != Process.INVALID_UID }
         } else {
             null
