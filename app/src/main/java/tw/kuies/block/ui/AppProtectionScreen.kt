@@ -385,9 +385,29 @@ private fun AppProtectionRow(
                 )
             }
         }
-        Switch(
-            checked = protected,
-            onCheckedChange = onSetProtected
-        )
+        Column(
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(
+                text = stringResource(
+                    if (protected) {
+                        R.string.app_protection_state_protected
+                    } else {
+                        R.string.app_protection_state_excluded
+                    }
+                ),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (protected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            )
+            Switch(
+                checked = protected,
+                onCheckedChange = onSetProtected
+            )
+        }
     }
 }

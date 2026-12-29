@@ -122,20 +122,22 @@
 
     <!-- 個別 App 防護：預設全部保護，關閉代表該 App 完全略過 VPN。 -->
     <string name="app_protection_title">個別 App 防護</string>
-    <string name="app_protection_note">預設保護所有 App。關閉開關的 App 會完全略過 KuiesBlock VPN，改用系統網路。</string>
+    <string name="app_protection_note">開啟開關＝有防護（走 KuiesBlock VPN）；關閉＝排除防護（完全略過 VPN，改用系統網路）。</string>
     <string name="app_protection_tab_all">全部 App</string>
-    <string name="app_protection_tab_excluded">已排除 (%1$d)</string>
+    <string name="app_protection_tab_excluded">已排除防護 (%1$d)</string>
+    <string name="app_protection_state_protected">有防護</string>
+    <string name="app_protection_state_excluded">排除防護</string>
     <string name="app_protection_search">搜尋 App</string>
     <string name="app_protection_menu">更多選項</string>
-    <string name="app_protection_rerun">重新過濾所有 App</string>
-    <string name="app_protection_rerun_title">重新過濾所有 App？</string>
-    <string name="app_protection_rerun_body">將恢復所有 App 的 KuiesBlock 防護，並清除個別 App 排除設定。</string>
+    <string name="app_protection_rerun">恢復全部防護</string>
+    <string name="app_protection_rerun_title">恢復全部防護？</string>
+    <string name="app_protection_rerun_body">所有 App 都會恢復為有防護，並清除個別排除設定。</string>
     <string name="app_protection_rerun_confirm">確認恢復</string>
     <string name="app_protection_cancel">取消</string>
     <string name="app_protection_loading">讀取已安裝 App…</string>
     <string name="app_protection_load_failed">無法讀取已安裝 App；既有排除設定仍保留。</string>
     <string name="app_protection_empty">找不到符合的 App。</string>
-    <string name="app_protection_excluded_empty">目前沒有已排除的 App</string>
+    <string name="app_protection_excluded_empty">目前沒有排除防護的 App</string>
     <string name="app_protection_applying">正在套用個別 App 設定…</string>
     <string name="app_protection_saved">設定已儲存，將於下次啟用防護時套用。</string>
     <string name="app_protection_applied">個別 App 設定已套用。</string>
