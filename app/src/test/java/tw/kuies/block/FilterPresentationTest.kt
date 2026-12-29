@@ -385,6 +385,25 @@ class FilterPresentationTest {
         )
     }
 
+    /** The 攔截強度 headline may only claim 生效中 when the state line itself says rules are in effect. */
+    @Test
+    fun effectiveModeTitleClaimsInEffectOnlyWhenRulesAndTunnelAreReal() {
+        val status = readyStatus(rules = 5)
+
+        assertEquals(
+            "生效中：標準",
+            FilterPresentation.effectiveModeTitle(status, PrivateDnsMode.OFF, ProtectionState.ACTIVE)
+        )
+        assertEquals(
+            "目前模式：標準",
+            FilterPresentation.effectiveModeTitle(status, PrivateDnsMode.OFF, ProtectionState.NOT_AUTHORIZED)
+        )
+        assertEquals(
+            "目前模式：標準",
+            FilterPresentation.effectiveModeTitle(status, PrivateDnsMode.HOSTNAME, ProtectionState.ACTIVE)
+        )
+    }
+
     /** An enabled install whose stored list contributes [rules] rules. */
     private fun readyStatus(rules: Int): FilterStatus {
         val settings = FilterSettings.forProfile(FilterProfile.STANDARD).withSubscription(

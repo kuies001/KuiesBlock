@@ -53,6 +53,7 @@ import tw.kuies.block.update.ReleaseInfo
 import tw.kuies.block.update.UpdateCheckOutcome
 import tw.kuies.block.update.UpdateInstallState
 import tw.kuies.block.update.UpdatePresentation
+import tw.kuies.block.ui.theme.kuies
 
 /**
  * Settings, kept to what a user genuinely needs: the filter, the per-app and boot choices, the
@@ -107,6 +108,7 @@ fun SettingsScreen(
     onInstallVerifiedUpdate: () -> Unit,
     onOpenInstallPermission: () -> Unit,
     onDismissUpdateDialog: () -> Unit,
+    onOpenInterceptionStrength: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -116,7 +118,7 @@ fun SettingsScreen(
             .background(MaterialTheme.colorScheme.background)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         SettingsHeader(onBack = onBack)
         ThemeSection(themeMode = themeMode, onSetThemeMode = onSetThemeMode)
@@ -126,8 +128,7 @@ fun SettingsScreen(
             privateDnsMode = privateDnsMode,
             protectionState = protectionState,
             isServiceRunning = isServiceRunning,
-            onSelectMode = onSelectMode,
-            onSetSourceSelected = onSetSourceSelected
+            onOpenStrength = onOpenInterceptionStrength
         )
         FilterSourceSection(
             status = filterStatus,
@@ -178,6 +179,8 @@ private fun ThemeSection(themeMode: ThemeMode, onSetThemeMode: (ThemeMode) -> Un
     var expanded by remember { mutableStateOf(false) }
     ExpandableSectionCard(
         title = stringResource(R.string.settings_theme_section),
+        subtitle = stringResource(R.string.settings_theme_body),
+        iconRes = R.drawable.ic_palette,
         value = stringResource(themeModeLabel(themeMode)),
         expanded = expanded,
         onToggle = { expanded = !expanded }
@@ -194,7 +197,7 @@ private fun ThemeSection(themeMode: ThemeMode, onSetThemeMode: (ThemeMode) -> Un
                     .padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                RadioButton(
+                KuiesRadioButton(
                     selected = themeMode == mode,
                     onClick = {
                         onSetThemeMode(mode)
@@ -227,7 +230,11 @@ private fun themeModeLabel(mode: ThemeMode): Int = when (mode) {
  */
 @Composable
 private fun GuideSection(onReplayGuide: () -> Unit) {
-    SectionCard(title = stringResource(R.string.settings_guide_section)) {
+    SectionCard(
+        title = stringResource(R.string.settings_guide_section),
+        subtitle = stringResource(R.string.settings_guide_section_body),
+        iconRes = R.drawable.ic_book
+    ) {
         Text(
             text = stringResource(R.string.settings_guide_body),
             style = MaterialTheme.typography.bodySmall,
@@ -258,7 +265,11 @@ private fun FilterSourceSection(
     onSetAutoUpdateEnabled: (Boolean) -> Unit,
     onSaveUpdateInterval: (UpdateInterval) -> Unit
 ) {
-    SectionCard(title = stringResource(R.string.settings_filter_sources_section)) {
+    SectionCard(
+        title = stringResource(R.string.settings_filter_sources_section),
+        subtitle = stringResource(R.string.settings_filter_sources_body),
+        iconRes = R.drawable.ic_layers
+    ) {
         if (status == null) {
             Text(
                 text = stringResource(R.string.filter_state_label_loading),
@@ -307,14 +318,23 @@ private fun FilterSourceSection(
         Button(
             onClick = onUpdateNow,
             enabled = !updating,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth(),
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp)
         ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_refresh),
+                contentDescription = null,
+                modifier = Modifier
+                    .padding(end = 8.dp)
+                    .size(18.dp)
+            )
             Text(
                 text = stringResource(
                     if (updating) R.string.filter_source_updating else R.string.filter_source_update_now
                 )
             )
         }
+        KuiesDivider()
         AutoUpdateControls(
             settings = autoUpdate,
             onSetEnabled = onSetAutoUpdateEnabled,
@@ -350,47 +370,22 @@ private fun InterceptionStrengthSection(
     privateDnsMode: PrivateDnsMode,
     protectionState: ProtectionState,
     isServiceRunning: Boolean,
-    onSelectMode: (FilterMode) -> Unit,
-    onSetSourceSelected: (FilterSource, Boolean) -> Unit
+    onOpenStrength: () -> Unit
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    val modeLabel = status?.let { FilterPresentation.modeSummaryLabel(it.mode) }
+        ?: stringResource(R.string.filter_state_label_loading)
     ExpandableSectionCard(
         title = stringResource(R.string.settings_filter_section),
-        value = status?.let { FilterPresentation.modeSummaryLabel(it.mode) }
-            ?: stringResource(R.string.filter_state_label_loading),
-        expanded = expanded,
-        onToggle = { expanded = !expanded },
-        // The progress line belongs to the header area, not to the expandable body: selecting a
-        // fixed tier collapses the card immediately, and the user still has to see that the tap
-        // started an update.
+        subtitle = stringResource(R.string.settings_filter_section_body),
+        iconRes = R.drawable.ic_shield,
+        value = modeLabel,
+        expanded = false,
+        onToggle = onOpenStrength,
+        highlighted = true,
+        // The progress line stays outside any expandable body: the row is a direct way into the
+        // dedicated 攔截強度 page, and a running update must remain visible on this screen.
         status = { FilterSyncNotice(status, phase) }
     ) {
-        Text(
-            text = stringResource(R.string.settings_filter_body),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        FilterMode.entries.forEach { mode ->
-            ModeOption(
-                mode = mode,
-                // Until the settings have loaded, nothing is marked as the current choice.
-                selected = status != null && status.mode == mode,
-                // A running update must not lock the choice: switching again is exactly how a slow
-                // download is abandoned, and the coordinator merges the requests.
-                enabled = true,
-                onSelectMode = { selected ->
-                    onSelectMode(selected)
-                    // Custom keeps the picker open; the three fixed tiers collapse after selection.
-                    if (selected != FilterMode.CUSTOM) expanded = false
-                }
-            )
-        }
-        if (status?.mode == FilterMode.CUSTOM) {
-            CustomSourcePicker(
-                status = status,
-                onSetSourceSelected = onSetSourceSelected
-            )
-        }
         LabeledValue(
             label = stringResource(R.string.filter_state_label),
             value = status?.let {
@@ -408,7 +403,7 @@ private fun InterceptionStrengthSection(
  * indeterminate indicator — not a percentage, which the app cannot know.
  */
 @Composable
-private fun FilterSyncNotice(status: FilterStatus?, phase: FilterSyncPhase) {
+internal fun FilterSyncNotice(status: FilterStatus?, phase: FilterSyncPhase) {
     val hint = FilterPresentation.syncHint(status, phase) ?: return
     val isError = FilterPresentation.syncHintIsError(status, phase)
     Row(
@@ -449,7 +444,7 @@ private fun ModeOption(
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        RadioButton(
+        KuiesRadioButton(
             selected = selected,
             onClick = { onSelectMode(mode) },
             enabled = enabled
@@ -462,98 +457,6 @@ private fun ModeOption(
             )
             Text(
                 text = FilterPresentation.modeDetail(mode),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-}
-
-/**
- * The source checklist shown only in custom mode.
- *
- * The HaGeZi Multi tiers render as radio rows because exactly one may be active; every other source is
- * a checkbox and may be combined. The last remaining source cannot be unchecked, so custom mode never
- * ends up with nothing to filter with.
- */
-@Composable
-private fun CustomSourcePicker(
-    status: FilterStatus,
-    onSetSourceSelected: (FilterSource, Boolean) -> Unit
-) {
-    Text(
-        text = stringResource(R.string.filter_custom_sources_title),
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.padding(top = 8.dp)
-    )
-    Text(
-        text = stringResource(R.string.filter_custom_sources_body),
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant
-    )
-    val selectedCount = status.selectedSources.size
-    FilterSource.entries.forEach { source ->
-        val selected = source.id in status.selectedSources
-        SourceOption(
-            source = source,
-            selected = selected,
-            // A selected checkbox cannot be the last one removed; a radio row changes by selecting
-            // another tier rather than by unchecking itself. A running update never locks the list:
-            // the debounce merges a row of taps into one download.
-            enabled = !selected || source.isMultiTier || selectedCount > 1,
-            onSetSelected = { checked -> onSetSourceSelected(source, checked) }
-        )
-    }
-}
-
-@Composable
-private fun SourceOption(
-    source: FilterSource,
-    selected: Boolean,
-    enabled: Boolean,
-    onSetSelected: (Boolean) -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = enabled) {
-                if (source.isMultiTier) {
-                    if (!selected) onSetSelected(true)
-                } else {
-                    onSetSelected(!selected)
-                }
-            }
-            .padding(vertical = 6.dp),
-        verticalAlignment = Alignment.Top
-    ) {
-        if (source.isMultiTier) {
-            RadioButton(
-                selected = selected,
-                onClick = {
-                    if (enabled && !selected) onSetSelected(true)
-                },
-                enabled = enabled
-            )
-        } else {
-            Checkbox(
-                checked = selected,
-                onCheckedChange = { checked -> if (enabled) onSetSelected(checked) },
-                enabled = enabled
-            )
-        }
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(start = 4.dp)
-        ) {
-            Text(
-                text = source.displayName,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                text = source.purpose,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -582,7 +485,11 @@ private fun SettingsHeader(onBack: () -> Unit) {
 
 @Composable
 private fun PrivacySection() {
-    SectionCard(title = stringResource(R.string.settings_privacy_section)) {
+    SectionCard(
+        title = stringResource(R.string.settings_privacy_section),
+        subtitle = stringResource(R.string.settings_privacy_section_body),
+        iconRes = R.drawable.ic_shield
+    ) {
         Text(
             text = stringResource(R.string.settings_privacy_body),
             style = MaterialTheme.typography.bodyMedium,
@@ -606,7 +513,11 @@ private fun AboutSection(
     outcome: UpdateCheckOutcome?,
     onCheck: () -> Unit
 ) {
-    SectionCard(title = stringResource(R.string.settings_about_section)) {
+    SectionCard(
+        title = stringResource(R.string.settings_about_section),
+        subtitle = stringResource(R.string.settings_about_section_body),
+        iconRes = R.drawable.ic_info
+    ) {
         Text(
             text = stringResource(
                 R.string.settings_update_current,
@@ -803,26 +714,26 @@ private fun ExpandableSectionCard(
     value: String,
     expanded: Boolean,
     onToggle: () -> Unit,
+    subtitle: String? = null,
+    iconRes: Int? = null,
+    highlighted: Boolean = false,
     /** Shown under the header whether the card is open or closed; the progress line lives here. */
     status: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-    ) {
+    KuiesCard(highlighted = highlighted) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             ExpandableHeader(
                 title = title,
                 value = value,
                 expanded = expanded,
-                onToggle = onToggle
+                onToggle = onToggle,
+                subtitle = subtitle,
+                iconRes = iconRes,
+                highlighted = highlighted
             )
             status?.invoke()
             if (expanded) content()
@@ -836,56 +747,102 @@ private fun ExpandableHeader(
     title: String,
     value: String,
     expanded: Boolean,
-    onToggle: () -> Unit
+    onToggle: () -> Unit,
+    subtitle: String? = null,
+    iconRes: Int? = null,
+    highlighted: Boolean = false
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onToggle)
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (iconRes != null) {
+            KuiesIconTile(
+                iconRes = iconRes,
+                tint = if (highlighted) {
+                    MaterialTheme.kuies.cardHighlightBorder
+                } else {
+                    MaterialTheme.kuies.onIconTile
+                },
+                background = if (highlighted) {
+                    androidx.compose.ui.graphics.Color.Transparent
+                } else {
+                    MaterialTheme.kuies.iconTile
+                }
+            )
+        }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.primary
+                color = MaterialTheme.colorScheme.onSurface
             )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             Text(
                 text = value,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                style = MaterialTheme.typography.titleSmall,
+                color = if (highlighted) {
+                    MaterialTheme.kuies.cardHighlightBorder
+                } else {
+                    MaterialTheme.colorScheme.primary
+                }
             )
         }
         Icon(
             painter = painterResource(R.drawable.ic_chevron_right),
             contentDescription = null,
-            modifier = Modifier.rotate(if (expanded) -90f else 90f),
+            modifier = Modifier.rotate(if (expanded) -90f else if (highlighted) 0f else 90f),
             tint = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }
 
 @Composable
-private fun SectionCard(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+private fun SectionCard(
+    title: String,
+    subtitle: String? = null,
+    iconRes: Int? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    KuiesCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.primary
-            )
-            content()
+            if (iconRes != null) {
+                KuiesIconTile(iconRes = iconRes)
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
         }
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            content = content
+        )
     }
 }
 
@@ -942,7 +899,9 @@ private fun AutoUpdateControls(
             val next = !expanded
             if (!next && saved != null) draft = FilterIntervalDraft.of(saved)
             expanded = next
-        }
+        },
+        subtitle = stringResource(R.string.filter_auto_update_detail),
+        iconRes = R.drawable.ic_sync
     )
     if (expanded) {
         ToggleRow(
@@ -1005,7 +964,11 @@ private fun BootAutostartSection(
     onSetEnabled: (Boolean) -> Unit,
     onOpenVpnSettings: () -> Unit
 ) {
-    SectionCard(title = stringResource(R.string.settings_boot_section)) {
+    SectionCard(
+        title = stringResource(R.string.settings_boot_section),
+        subtitle = stringResource(R.string.settings_boot_section_body),
+        iconRes = R.drawable.ic_power
+    ) {
         Text(
             text = stringResource(R.string.settings_boot_body),
             style = MaterialTheme.typography.bodyMedium,
@@ -1064,7 +1027,7 @@ private fun ToggleRow(
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f)
         )
-        Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
+        KuiesSwitch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
     }
 }
 
@@ -1078,7 +1041,7 @@ private fun ChoiceRow(label: String, selected: Boolean, onSelect: () -> Unit) {
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        RadioButton(selected = selected, onClick = onSelect)
+        KuiesRadioButton(selected = selected, onClick = onSelect)
         Text(
             text = label,
             style = MaterialTheme.typography.bodyLarge,

@@ -26,9 +26,16 @@
 
     <string name="action_open_settings">開啟設定</string>
 
-    <!-- 首頁的 App 個別設定入口。 -->
-    <string name="home_app_settings_title">App 個別設定</string>
-    <string name="home_app_settings_body">選擇哪些 App 不使用 KuiesBlock 防護</string>
+    <!-- 首頁品牌列與主視覺。 -->
+    <string name="home_header_subtitle">DNS 廣告攔截</string>
+    <string name="home_status_active">正在以安全 DNS 過濾廣告與追蹤</string>
+    <string name="home_status_active_bypass">系統設定接管 DNS 解析，KuiesBlock 目前未攔截查詢</string>
+    <string name="home_status_starting">正在建立防護並確認連線，請稍候</string>
+    <string name="home_status_inactive">尚未啟用防護，啟用後將過濾廣告與追蹤</string>
+
+    <!-- 首頁的 App 個別防護入口。 -->
+    <string name="home_app_settings_title">個別 App 防護</string>
+    <string name="home_app_settings_body">設定特定 App 的防護方式</string>
 
     <!--
       首頁的背景執行保護卡片。文案為需求指定，不可改寫；已授權時只保留單列標題與一個小型
@@ -51,15 +58,22 @@
     <string name="home_benefit_blocking_body">減少廣告載入，有助節省流量與降低耗電。</string>
     <string name="home_benefit_free_title">輕量・永久免費</string>
     <string name="home_benefit_free_body">操作簡單、輕量運行，所有功能永久免費。</string>
+    <string name="home_promo_title">更乾淨、更安心、更順暢</string>
+    <string name="home_promo_body">過濾廣告與追蹤，提升瀏覽體驗</string>
 
     <string name="action_back">返回</string>
     <string name="settings_title">設定</string>
-    <string name="settings_guide_section">使用教學</string>
+    <string name="settings_theme_section">外觀主題</string>
+    <string name="settings_theme_body">選擇應用程式的顯示風格</string>
+    <string name="settings_guide_section">使用指南</string>
+    <string name="settings_guide_section_body">快速了解設定與使用方式</string>
     <string name="settings_guide_body">第一次使用的兩個步驟：授權 VPN、開啟防護。隨時可以再回來看一次，不會改變任何設定。</string>
-    <string name="action_replay_guide">重新觀看使用教學</string>
-    <string name="settings_privacy_section">隱私</string>
+    <string name="action_replay_guide">重新觀看使用指南</string>
+    <string name="settings_privacy_section">隱私權</string>
+    <string name="settings_privacy_section_body">資料處理與隱私說明</string>
     <string name="settings_privacy_body">KuiesBlock 不建立帳號、不收集個人資訊，也不保存瀏覽紀錄；只保留每日的查詢與失敗次數。設定與統計已排除於備份與裝置移轉之外。主要 DNS 無法使用時，可能透過 Cloudflare 加密 DNS 進行解析。</string>
     <string name="settings_about_section">關於</string>
+    <string name="settings_about_section_body">版本資訊與檢查更新</string>
 
     <!-- 檢查 App 更新：手動查詢 GitHub 最新正式版本，不自動檢查、不自動安裝。 -->
     <string name="settings_update_current">目前版本：%1$s</string>
@@ -81,26 +95,34 @@
     <string name="settings_update_retry">重試</string>
     <string name="settings_update_permission_body">請允許 KuiesBlock 安裝未知來源 App，才能完成更新。授權後返回此頁，會繼續開啟安裝畫面。</string>
     <string name="settings_update_open_install_settings">開啟安裝設定</string>
-    <string name="settings_theme_section">主題</string>
     <string name="settings_theme_system">跟隨系統</string>
     <string name="settings_theme_light">淺色</string>
     <string name="settings_theme_dark">深色</string>
-    <string name="settings_filter_section">廣告攔截強度</string>
+    <string name="settings_filter_section">攔截強度</string>
+    <string name="settings_filter_section_body">選擇廣告與追蹤的攔截等級</string>
     <string name="settings_filter_body">只影響經由 KuiesBlock 的 DNS 查詢，其他流量不受影響。</string>
     <string name="filter_custom_sources_title">自訂過濾來源</string>
     <string name="filter_custom_sources_body">HaGeZi Multi 主清單只能擇一；其他來源可同時啟用。至少保留一個來源。</string>
     <string name="filter_state_label">目前狀態</string>
     <string name="filter_state_label_loading">讀取中…</string>
-    <string name="settings_filter_sources_section">過濾器管理</string>
+    <string name="settings_filter_sources_section">過濾清單與更新</string>
+    <string name="settings_filter_sources_body">管理使用的過濾規則來源</string>
     <string name="filter_source_none_active">目前沒有啟用的過濾來源。</string>
     <string name="filter_source_rules">生效規則</string>
     <string name="filter_source_last_update">最後更新</string>
     <string name="filter_source_update_now">立即更新</string>
     <string name="filter_source_updating">更新中…</string>
 
+    <!-- 攔截強度頁。 -->
+    <string name="strength_current_effective">生效中：%1$s</string>
+    <string name="strength_current_mode">目前模式：%1$s</string>
+    <string name="strength_mode_info_title">模式說明</string>
+    <string name="strength_mode_info_body">不同強度會使用不同的過濾清單組合，可依你的需求與網站相容性選擇。</string>
+    <string name="strength_open_description">開啟攔截強度設定</string>
+
     <!-- 自動更新只處理「已下載過」的清單，且系統可能延後執行，文案必須照實說。 -->
     <string name="filter_auto_update_title">自動更新</string>
-    <string name="filter_auto_update_section_title">過濾器自動更新</string>
+    <string name="filter_auto_update_section_title">自動更新</string>
     <string name="filter_auto_update_toggle">自動更新過濾器</string>
     <string name="filter_auto_update_on">已開啟 · %1$s</string>
     <string name="filter_auto_update_off">已關閉</string>
@@ -111,8 +133,9 @@
     <string name="filter_auto_update_save">儲存並更新</string>
     <string name="filter_auto_update_save_failed">無法儲存更新週期，請再試一次</string>
 
-    <!-- 開機自動啟動：預設關閉，且不宣稱一定成功。 -->
-    <string name="settings_boot_section">開機自動啟動防護</string>
+    <!-- 開機自動啟用：預設關閉，且不宣稱一定成功。 -->
+    <string name="settings_boot_section">開機自動啟用</string>
+    <string name="settings_boot_section_body">手機開機後自動啟動防護</string>
     <string name="settings_boot_toggle">開機後自動恢復防護</string>
     <string name="settings_boot_body">手機重新開機後，嘗試自動恢復 KuiesBlock 防護。需先完成 VPN 授權。</string>
     <string name="settings_boot_always_on_hint">Android 可能延後或略過。若要在開機後更可靠地恢復，請開啟系統的「一律開啟的 VPN」。</string>
