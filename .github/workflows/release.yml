@@ -189,7 +189,9 @@ jobs:
           printf '%s  %s\n' "$HASH" "$ASSET_APK" > "dist/$ASSET_SHA"
           cat "dist/$ASSET_SHA"
 
-          git tag -a "$TAG" -m "KuiesBlock $TAG" "$GITHUB_SHA"
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            tag -a "$TAG" -m "KuiesBlock $TAG" "$GITHUB_SHA"
           git push origin "refs/tags/$TAG"
           gh release create "$TAG" "dist/$ASSET_APK" "dist/$ASSET_SHA" \
             --title "KuiesBlock $TAG" --notes-file release-body.md --latest --verify-tag
