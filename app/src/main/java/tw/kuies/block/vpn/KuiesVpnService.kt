@@ -30,6 +30,8 @@ import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.Collections
+import java.util.IdentityHashMap
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.RejectedExecutionException
@@ -209,6 +211,50 @@ class KuiesVpnService : VpnService() {
     private val detectedUnderlying = HashMap<Long, UnderlyingNetworkInfo>()
     private var appliedUnderlying: UnderlyingNetworkInfo? = null
 
+    /** Picks the network to ride on, with validation and stability gates. Main thread only. */
+    private val underlyingSwitcher = UnderlyingNetworkSwitcher()
+
+    /**
+     * A staged transport swap waiting for a real DoH round trip through the new network. While it
+     * is pending the previous transports stay open, so a failed verification can be rolled back
+     * without ever closing the path that was still working.
+     */
+    private data class PendingTransportSwitch(
+        val generation: Long,
+        val activeRole: DnsUpstreamRole,
+        val previousUnderlying: UnderlyingNetworkInfo,
+        val previousCandidate: UnderlyingCandidate,
+        val previousTransport: DohTransport?,
+        val previousBackup: DohTransport?,
+        val target: UnderlyingNetworkInfo,
+        val targetTransport: DohTransport?,
+        val targetBackup: DohTransport?
+    )
+
+    private var pendingSwitch: PendingTransportSwitch? = null
+
+    /**
+     * Incremented whenever the live DoH transport changes, so async results captured from an old
+     * transport cannot fail or reconfigure the replacement.
+     */
+    @Volatile
+    private var transportGeneration = 0L
+
+    /** Bounded switch window in which query failures are handover transients, not upstream faults. */
+    private val switchFailureGrace = SwitchFailureGrace()
+
+    private var lastUnderlyingTrigger = "event"
+
+    /** True while one coalesced evaluation or stability timer is already queued on the main thread. */
+    private var alignScheduled = false
+
+    private val underlyingAlignRunner = Runnable {
+        alignScheduled = false
+        alignUnderlyingNetwork(lastUnderlyingTrigger)
+    }
+
+    private val switchVerifyTimeoutRunner = Runnable { onSwitchVerificationTimeout() }
+
     /**
      * The network this start was planned with. It is declared to the system in [establishAndServe],
      * because `setUnderlyingNetworks` only succeeds once the tunnel exists.
@@ -299,6 +345,12 @@ class KuiesVpnService : VpnService() {
         }
         // One generation per start attempt: async results tagged with an older one are discarded.
         tunnelGeneration++
+        transportGeneration++
+        pendingSwitch = null
+        mainHandler.removeCallbacks(switchVerifyTimeoutRunner)
+        alignScheduled = false
+        underlyingSwitcher.reset()
+        switchFailureGrace.close()
         failingOpen = false
         startupTriedBackup = false
         val fallbackMachine = DnsFallbackMachine(
@@ -661,8 +713,10 @@ class KuiesVpnService : VpnService() {
         val network = info?.network ?: return
         if (setUnderlyingNetworks(arrayOf(network))) {
             appliedUnderlying = info
+            underlyingSwitcher.onApplied(info.candidate)
         } else {
             appliedUnderlying = null
+            underlyingSwitcher.onAppliedCleared()
             Log.w(TAG, "The system did not accept the underlying network for the tunnel.")
         }
     }
@@ -670,9 +724,13 @@ class KuiesVpnService : VpnService() {
     /**
      * Watches every non-VPN network with internet access. Which of them the tunnel uses is decided
      * afterwards by [UnderlyingNetworkPolicy], not by the order the events arrive in.
+     *
+     * Only one callback is ever registered: a previous registration is removed first so a failed or
+     * repeated start cannot leave two callbacks racing to declare the same tunnel.
      */
     private fun registerUnderlyingNetworkCallback() {
         val manager = connectivity ?: return
+        unregisterNetworkCallback()
         val request = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
@@ -708,14 +766,32 @@ class KuiesVpnService : VpnService() {
      * One non-VPN network was reported or changed. The event only refreshes what we know about that
      * network; the network the tunnel rides on is chosen from the whole set afterwards, so a
      * cellular link-property update can no longer displace the Wi-Fi network the system is using.
+     *
+     * A callback can also report that a previously usable network lost a required capability
+     * (INTERNET / NOT_VPN) without an `onLost`. Returning early in that case used to leave a stale
+     * validated entry in [detectedUnderlying], which could later be declared after its network was
+     * already gone. Such a network is removed here and the choice is re-evaluated.
      */
     private fun onUnderlyingNetworkEvent(generation: Int, network: Network) {
         val manager = connectivity ?: return
-        val detected = UnderlyingNetworkFinder.detect(manager, network) ?: return
+        val handle = network.networkHandle
+        val detected = UnderlyingNetworkFinder.detect(manager, network)
         mainHandler.post {
             if (!UnderlyingNetworkPolicy.isCurrentEvent(running, generation, tunnelGeneration)) return@post
-            detectedUnderlying[detected.candidate.handle] = detected
-            alignUnderlyingNetwork("event")
+            if (detected == null) {
+                val wasApplied = appliedUnderlying?.network?.networkHandle == handle
+                val wasPending = pendingSwitch?.target?.network?.networkHandle == handle
+                if (detectedUnderlying.remove(handle) != null) {
+                    if (wasApplied) {
+                        appliedUnderlying = null
+                        underlyingSwitcher.onAppliedCleared()
+                    }
+                    scheduleUnderlyingAlignment("unusable", immediate = wasApplied || wasPending)
+                }
+                return@post
+            }
+            detectedUnderlying[handle] = detected
+            scheduleUnderlyingAlignment("event")
         }
     }
 
@@ -724,78 +800,240 @@ class KuiesVpnService : VpnService() {
         mainHandler.post {
             if (!UnderlyingNetworkPolicy.isCurrentEvent(running, generation, tunnelGeneration)) return@post
             if (detectedUnderlying.remove(handle) == null) return@post
-            alignUnderlyingNetwork("lost")
+            val wasApplied = appliedUnderlying?.network?.networkHandle == handle
+            val wasPending = pendingSwitch?.target?.network?.networkHandle == handle
+            if (wasApplied) {
+                // The declared network is gone. Clearing local state makes the same network
+                // re-declared if its handle comes back, instead of being mistaken for "no change".
+                appliedUnderlying = null
+                underlyingSwitcher.onAppliedCleared()
+            }
+            scheduleUnderlyingAlignment("lost", immediate = wasApplied || wasPending)
         }
+    }
+
+    private fun isAppliedOrPending(handle: Long): Boolean =
+        appliedUnderlying?.network?.networkHandle == handle ||
+            pendingSwitch?.target?.network?.networkHandle == handle
+
+    /**
+     * Callbacks arrive in bursts during a handover (available + capabilities + link properties,
+     * often more than once). Coalescing them into one evaluation avoids doing the same policy work
+     * several times; losing the network in use is evaluated immediately so failover is not delayed.
+     */
+    private fun scheduleUnderlyingAlignment(trigger: String, immediate: Boolean = false) {
+        if (!running) return
+        lastUnderlyingTrigger = trigger
+        if (immediate) {
+            mainHandler.removeCallbacks(underlyingAlignRunner)
+            alignScheduled = true
+            mainHandler.post(underlyingAlignRunner)
+            return
+        }
+        // A burst of callbacks collapses onto the evaluation already queued. Crucially this must
+        // not move a later stability timer forward or an event storm could starve it forever.
+        if (alignScheduled) return
+        alignScheduled = true
+        mainHandler.postDelayed(underlyingAlignRunner, UNDERLYING_ALIGN_COALESCE_MILLIS)
     }
 
     /**
-     * Applies the policy's answer, and only when it actually changed: the same network reached
-     * through the same DNS servers leaves both the declaration and the DoH transport alone, so a
-     * burst of callbacks cannot rebuild anything, while a real switch re-declares the network and
-     * rebuilds the transport once.
+     * Applies the switcher's answer, and only when it actually changed. Duplicate callbacks are
+     * coalesced before this runs; here a stability-gated switch waits, a lost current network
+     * fails over immediately, and a change in the network's DNS servers refreshes the transport.
      */
     private fun alignUnderlyingNetwork(trigger: String) {
+        if (!running || failingOpen) return
         val manager = connectivity ?: return
-        val decision = UnderlyingNetworkPolicy.decide(
+
+        val pending = pendingSwitch
+        if (pending != null) {
+            val targetNow = detectedUnderlying[pending.target.network.networkHandle]
+            if (targetNow != null && targetNow.candidate.validated) {
+                logStartupDebug(
+                    "underlyingDiag action=waitVerify chosen=${UnderlyingNetworkPolicy.describe(pending.target.candidate)} trigger=$trigger"
+                )
+                return
+            }
+            completePendingSwitch(
+                pending,
+                success = false,
+                detail = if (targetNow == null) "target_lost" else "target_unvalidated"
+            )
+            // The rollback/keep-new decision may have restored a usable network; evaluate the
+            // current map again below.
+        }
+
+        val now = SystemClock.elapsedRealtime()
+        val decision = underlyingSwitcher.evaluate(
             candidates = detectedUnderlying.values.map { it.candidate },
-            current = appliedUnderlying?.candidate,
-            systemDefault = UnderlyingNetworkFinder.activeDetected(manager)?.candidate
+            nowMillis = now,
+            preferred = UnderlyingNetworkFinder.activeDetected(manager)?.candidate
         )
-        val chosen = decision.candidate
+        val chosenCandidate = decision.candidate
+        val chosen = chosenCandidate?.let { detectedUnderlying[it.handle] }
         if (chosen == null) {
-            Log.w(TAG, "No non-VPN network is available for the tunnel ($trigger).")
+            val applied = appliedUnderlying
+            if (applied != null && detectedUnderlying[applied.network.networkHandle] == null) {
+                appliedUnderlying = null
+                underlyingSwitcher.onAppliedCleared()
+                logStartupDebug("underlyingDiag action=clear reason=applied_network_gone trigger=$trigger")
+            }
+            if (chosenCandidate == null || decision.action == UnderlyingSwitchAction.NO_CANDIDATE) {
+                Log.w(TAG, "No non-VPN network is available for the tunnel ($trigger).")
+            }
             return
         }
-        val detected = detectedUnderlying[chosen.handle] ?: return
+
         val applied = appliedUnderlying
-        if (!UnderlyingNetworkPolicy.upstreamChangeRequired(
-                appliedNetworkHandle = applied?.network?.networkHandle,
-                appliedDnsServers = applied?.dnsServers.orEmpty(),
-                chosenNetworkHandle = detected.network.networkHandle,
-                chosenDnsServers = detected.dnsServers
-            )
-        ) {
+        val sameNetwork = applied != null &&
+            applied.network.networkHandle == chosen.network.networkHandle
+        val dnsChanged = sameNetwork && applied?.dnsServers != chosen.dnsServers
+        val shouldApply = decision.action == UnderlyingSwitchAction.APPLY || dnsChanged
+        if (!shouldApply) {
             logStartupDebug(
-                "underlyingDiag action=keep reason=${decision.reason} chosen=${UnderlyingNetworkPolicy.describe(chosen)} trigger=$trigger"
+                "underlyingDiag action=${decision.action} reason=${decision.reason} " +
+                    "chosen=${UnderlyingNetworkPolicy.describe(chosenCandidate)} trigger=$trigger"
             )
+            if (decision.action == UnderlyingSwitchAction.HOLD_FOR_STABILITY) {
+                // No further callback is guaranteed when a validated Wi-Fi simply stays up. The
+                // stability timer must therefore re-evaluate at the exact deadline.
+                val since = decision.pendingSinceMillis ?: now
+                val remaining = (since + underlyingSwitcher.stabilityMillis - now).coerceAtLeast(1L)
+                lastUnderlyingTrigger = "stable"
+                mainHandler.removeCallbacks(underlyingAlignRunner)
+                alignScheduled = true
+                mainHandler.postDelayed(underlyingAlignRunner, remaining)
+            }
             return
         }
-        declareUnderlyingNetwork(detected)
         Log.i(
             TAG,
-            "Underlying network changed; re-bootstrapping DoH " +
-                "(${UnderlyingNetworkPolicy.describe(chosen)}, reason=${decision.reason}, on=$trigger)."
+            "Underlying network changed; applying ${UnderlyingNetworkPolicy.describe(chosenCandidate)} " +
+                "(reason=${decision.reason}, on=$trigger)."
         )
-        if (detected.dnsServers.isEmpty()) {
+        applyUnderlyingNetwork(chosen, chosenCandidate)
+    }
+
+    /**
+     * Switches the declared network and the DoH transports.
+     *
+     * Order matters: the new transports are created before anything is changed; a still-working
+     * previous network keeps its transports open until the new path proves itself with a real DoH
+     * round trip; a previous network that is already gone is closed at once and never kept in
+     * service. Every transport change bumps [transportGeneration], so late results from a
+     * superseded transport are ignored instead of failing or tearing down the new path.
+     */
+    private fun applyUnderlyingNetwork(
+        chosen: UnderlyingNetworkInfo,
+        chosenCandidate: UnderlyingCandidate
+    ) {
+        val now = SystemClock.elapsedRealtime()
+        val previous = appliedUnderlying
+        val previousCandidate = underlyingSwitcher.applied ?: previous?.candidate
+        val previousPresent = previous != null &&
+            detectedUnderlying.containsKey(previous.network.networkHandle)
+
+        if (chosen.dnsServers.isEmpty()) {
+            // The platform can report an internet network with no DNS servers yet. Declaring it is
+            // still correct (it is the network in use), but there is nothing to re-bootstrap the
+            // DoH hostname with, so the existing transport stays until an event brings DNS servers.
+            if (setUnderlyingNetworks(arrayOf(chosen.network))) {
+                appliedUnderlying = chosen
+                underlyingSwitcher.onApplied(chosenCandidate)
+                switchFailureGrace.open(now)
+            } else {
+                Log.w(TAG, "The system did not accept the underlying network for the tunnel.")
+                if (previousPresent) {
+                    underlyingSwitcher.block(chosenCandidate.handle, now + TransportSwitchPolicy.RETRY_BACKOFF_MILLIS)
+                } else {
+                    appliedUnderlying = null
+                    underlyingSwitcher.onAppliedCleared()
+                    requestFailOpen(ProtectionError.DNS_UNREACHABLE)
+                }
+            }
             Log.w(TAG, "The underlying network declares no DNS servers; keeping the current DoH bootstrap.")
             return
         }
-        // The new network invalidates the old connections, so the transport is rebuilt.
-        rebuildTransport(detected.dnsServers)
-    }
 
-    private fun rebuildTransport(dnsServers: List<InetSocketAddress>) {
+        val newTransports = createTransportsFor(chosen.dnsServers)
+        val newTransport = newTransports.primary
+        if (newTransport == null) {
+            Log.e(TAG, "Could not build the DoH transport for the new network.")
+            if (previousPresent) {
+                // Do not discard working protection because a candidate could not be prepared.
+                underlyingSwitcher.block(chosenCandidate.handle, now + TransportSwitchPolicy.RETRY_BACKOFF_MILLIS)
+                logStartupDebug("underlyingDiag action=keepTransportCreateFailed")
+            } else {
+                requestFailOpen(ProtectionError.ENDPOINT_NOT_DOH)
+            }
+            return
+        }
+        val activeRoleAtSwitch = fallback?.activeRole ?: DnsUpstreamRole.PRIMARY
+        if (activeRoleAtSwitch == DnsUpstreamRole.BACKUP && newTransports.backup == null) {
+            Log.w(TAG, "The backup transport could not follow the new network.")
+            closeTransportsAsync(newTransport)
+            if (previousPresent) {
+                underlyingSwitcher.block(chosenCandidate.handle, now + TransportSwitchPolicy.RETRY_BACKOFF_MILLIS)
+            } else {
+                requestFailOpen(ProtectionError.DNS_UNREACHABLE)
+            }
+            return
+        }
+
+        if (!setUnderlyingNetworks(arrayOf(chosen.network))) {
+            closeTransportsAsync(newTransport, newTransports.backup)
+            if (previousPresent) {
+                // The declaration was not accepted, so the previous network is still installed.
+                underlyingSwitcher.block(chosenCandidate.handle, now + TransportSwitchPolicy.RETRY_BACKOFF_MILLIS)
+                Log.w(TAG, "The system did not accept the underlying network for the tunnel.")
+            } else {
+                appliedUnderlying = null
+                underlyingSwitcher.onAppliedCleared()
+                requestFailOpen(ProtectionError.DNS_UNREACHABLE)
+            }
+            return
+        }
+
+        appliedUnderlying = chosen
+        underlyingSwitcher.onApplied(chosenCandidate)
         val oldTransport = transport
         val oldBackup = backupTransport
-        val newTransport = createTransport(dnsServers)
-        val newBackup = if (fallback?.enabled == true) createBackupTransport(dnsServers) else null
-        if (oldTransport != null) {
-            Thread({ runCatching { oldTransport.close() } }, "kuies-transport-rebuild").start()
-        }
-        if (oldBackup != null) {
-            Thread({ runCatching { oldBackup.close() } }, "kuies-backup-rebuild").start()
-        }
         transport = newTransport
-        backupTransport = newBackup
-        if (newTransport == null) {
-            requestFailOpen(ProtectionError.ENDPOINT_NOT_DOH)
+        backupTransport = newTransports.backup
+        transportGeneration++
+        switchFailureGrace.open(now)
+
+        val canStage = previous != null &&
+            previousPresent &&
+            previousCandidate != null &&
+            ProtectionStatusHolder.state != ProtectionState.STARTING &&
+            !failingOpen
+        if (canStage) {
+            val pending = PendingTransportSwitch(
+                generation = transportGeneration,
+                activeRole = activeRoleAtSwitch,
+                previousUnderlying = requireNotNull(previous),
+                previousCandidate = requireNotNull(previousCandidate),
+                previousTransport = oldTransport,
+                previousBackup = oldBackup,
+                target = chosen,
+                targetTransport = newTransport,
+                targetBackup = newTransports.backup
+            )
+            pendingSwitch = pending
+            mainHandler.removeCallbacks(switchVerifyTimeoutRunner)
+            mainHandler.postDelayed(
+                switchVerifyTimeoutRunner,
+                TransportSwitchPolicy.VERIFY_TIMEOUT_MILLIS
+            )
+            startSwitchVerification(pending)
             return
         }
-        if (fallback?.activeRole == DnsUpstreamRole.BACKUP && newBackup == null) {
-            Log.w(TAG, "The backup transport could not follow the new network.")
-            requestFailOpen(ProtectionError.DNS_UNREACHABLE)
-            return
-        }
+
+        // No usable previous path to keep, or still starting: the old transport cannot be kept
+        // (a dead network must never stay in use), so close it now and use the new one.
+        closeTransportsAsync(oldTransport, oldBackup)
         if (ProtectionStatusHolder.state == ProtectionState.STARTING) {
             // A network change may earn a fresh retry, but never a fresh deadline.
             if (startupBudget?.isExhausted() == true) {
@@ -807,6 +1045,141 @@ class KuiesVpnService : VpnService() {
             startupTriedBackup = false
             verifyDnsRoundTrip()
         }
+    }
+
+    private data class CreatedTransports(val primary: DohTransport?, val backup: DohTransport?)
+
+    private fun createTransportsFor(dnsServers: List<InetSocketAddress>): CreatedTransports {
+        val primary = createTransport(dnsServers) ?: return CreatedTransports(null, null)
+        val backup = if (fallback?.enabled == true) createBackupTransport(dnsServers) else null
+        return CreatedTransports(primary, backup)
+    }
+
+    /** Proves the new transport with one real round trip through the newly declared network. */
+    private fun startSwitchVerification(pending: PendingTransportSwitch) {
+        val probe = when (pending.activeRole) {
+            DnsUpstreamRole.BACKUP -> pending.targetBackup ?: pending.targetTransport
+            DnsUpstreamRole.PRIMARY -> pending.targetTransport
+        }
+        if (probe == null) {
+            mainHandler.post { completePendingSwitch(pending, success = false, detail = "no_transport") }
+            return
+        }
+        val query = probeQuery()
+        val thread = Thread({
+            val success = runCatching { probe.exchange(query) }.getOrNull() is DohResult.Success
+            mainHandler.post {
+                completePendingSwitch(pending, success, if (success) "ok" else "exchange_failed")
+            }
+        }, "kuies-switch-verify")
+        thread.isDaemon = true
+        // The callback is validated against both the pending swap and the live transport
+        // generation in completePendingSwitch().
+        thread.start()
+    }
+
+    private fun onSwitchVerificationTimeout() {
+        val pending = pendingSwitch ?: return
+        completePendingSwitch(pending, success = false, detail = "timeout")
+    }
+
+    private fun isPreviousUsable(pending: PendingTransportSwitch): Boolean {
+        if (!detectedUnderlying.containsKey(pending.previousUnderlying.network.networkHandle)) {
+            return false
+        }
+        return when (pending.activeRole) {
+            DnsUpstreamRole.PRIMARY -> pending.previousTransport != null
+            DnsUpstreamRole.BACKUP -> pending.previousBackup != null
+        }
+    }
+
+    private fun completePendingSwitch(
+        pending: PendingTransportSwitch,
+        success: Boolean,
+        detail: String
+    ) {
+        val current = pendingSwitch
+        if (current == null || current.generation != pending.generation) {
+            logStartupDebug("underlyingDiag action=ignoreVerify detail=stale triggerCleanup")
+            return
+        }
+        val outcome = TransportSwitchPolicy.verifyOutcome(
+            resultGeneration = pending.generation,
+            pendingGeneration = current.generation,
+            expectedGeneration = transportGeneration,
+            success = success,
+            previousUsable = isPreviousUsable(pending)
+        )
+        when (outcome) {
+            TransportSwitchPolicy.VerifyOutcome.IGNORE_STALE -> {
+                logStartupDebug("underlyingDiag action=ignoreVerify detail=stale outcome")
+                return
+            }
+            TransportSwitchPolicy.VerifyOutcome.ACCEPT_NEW -> {
+                pendingSwitch = null
+                mainHandler.removeCallbacks(switchVerifyTimeoutRunner)
+                closeTransportsAsync(pending.previousTransport, pending.previousBackup)
+                logStartupDebug("underlyingDiag action=acceptNew detail=$detail")
+                Log.i(TAG, "New network's DoH transport verified; the previous transport was released.")
+                scheduleUnderlyingAlignment("verified", immediate = true)
+            }
+            TransportSwitchPolicy.VerifyOutcome.ROLLBACK_TO_PREVIOUS -> {
+                val restored = setUnderlyingNetworks(arrayOf(pending.previousUnderlying.network))
+                if (!restored) {
+                    logStartupDebug("underlyingDiag action=keepNew detail=rollback_declare_failed")
+                    keepNewAfterFailedVerification(pending, detail)
+                    return
+                }
+                pendingSwitch = null
+                mainHandler.removeCallbacks(switchVerifyTimeoutRunner)
+                appliedUnderlying = pending.previousUnderlying
+                underlyingSwitcher.onApplied(pending.previousCandidate)
+                transport = pending.previousTransport
+                backupTransport = pending.previousBackup
+                transportGeneration++
+                closeTransportsAsync(pending.targetTransport, pending.targetBackup)
+                underlyingSwitcher.block(
+                    pending.target.network.networkHandle,
+                    SystemClock.elapsedRealtime() + TransportSwitchPolicy.RETRY_BACKOFF_MILLIS
+                )
+                switchFailureGrace.close()
+                logStartupDebug("underlyingDiag action=rollback detail=$detail")
+                Log.w(TAG, "New network's DoH transport did not verify; restored the previous network.")
+                scheduleUnderlyingAlignment("rollback", immediate = true)
+            }
+            TransportSwitchPolicy.VerifyOutcome.KEEP_NEW_CLOSE_PREVIOUS -> {
+                keepNewAfterFailedVerification(pending, detail)
+            }
+        }
+    }
+
+    private fun keepNewAfterFailedVerification(pending: PendingTransportSwitch, detail: String) {
+        if (pendingSwitch?.generation != pending.generation) return
+        pendingSwitch = null
+        mainHandler.removeCallbacks(switchVerifyTimeoutRunner)
+        if (detectedUnderlying.containsKey(pending.target.network.networkHandle)) {
+            appliedUnderlying = pending.target
+            underlyingSwitcher.onApplied(pending.target.candidate)
+        } else {
+            appliedUnderlying = null
+            underlyingSwitcher.onAppliedCleared()
+        }
+        closeTransportsAsync(pending.previousTransport, pending.previousBackup)
+        // The new path failed its check and no previous path is usable: let normal failure
+        // handling count subsequent failures immediately instead of hiding a real outage.
+        switchFailureGrace.close()
+        logStartupDebug("underlyingDiag action=keepNew detail=$detail")
+        scheduleUnderlyingAlignment("verifyFailed", immediate = true)
+    }
+
+    /** Closes transports off the main thread, deduplicated by identity so a transport is closed once. */
+    private fun closeTransportsAsync(vararg transports: DohTransport?) {
+        val seen = Collections.newSetFromMap(IdentityHashMap<DohTransport, Boolean>())
+        val toClose = transports.filterNotNull().filter { seen.add(it) }
+        if (toClose.isEmpty()) return
+        Thread({
+            toClose.forEach { runCatching { it.close() } }
+        }, "kuies-transport-retire").start()
     }
 
     // --- packet path -------------------------------------------------------------------------
@@ -915,17 +1288,22 @@ class KuiesVpnService : VpnService() {
             writeBack(query, servfail(query))
             return
         }
-        val currentTransport = transportFor(role)
-        if (currentTransport == null) {
+        val probeTransport = transportFor(role)
+        val transportGenerationAtStart = transportGeneration
+        if (probeTransport == null) {
             writeBack(query, servfail(query))
             onTransportFailure(role, DohFailure.CONNECT_FAILED)
             return
         }
-        when (val result = currentTransport.exchange(query.queryBytes)) {
+        when (val result = probeTransport.exchange(query.queryBytes)) {
             is DohResult.Failure -> {
                 Log.w(TAG, "DoH exchange failed on $role: ${result.failure}")
                 writeBack(query, servfail(query))
-                onTransportFailure(role, result.failure)
+                if (transportGenerationAtStart == transportGeneration) {
+                    onTransportFailure(role, result.failure)
+                } else {
+                    logStartupDebug("dnsFailureDuringSwitch detail=staleTransport")
+                }
             }
             is DohResult.Success -> {
                 if (machine?.onQuerySuccess(role) ==
@@ -998,6 +1376,13 @@ class KuiesVpnService : VpnService() {
 
     private fun onTransportFailure(role: DnsUpstreamRole, failure: DohFailure) {
         DnsStatsRepository.recordFailure()
+        if (!switchFailureGrace.allowsFailureCounting(SystemClock.elapsedRealtime())) {
+            // A handover briefly cancels in-flight connections. Counting those as upstream failures
+            // would move to the backup (or fail open) while the network is still settling. The
+            // grace window is bounded, so a real outage still reaches the normal thresholds.
+            logStartupDebug("dnsFailureDuringSwitch role=$role failure=$failure")
+            return
+        }
         val machine = fallback
         if (machine == null) {
             // Never silently keep sending to a path we cannot classify.
@@ -1042,14 +1427,27 @@ class KuiesVpnService : VpnService() {
         val attemptNumber = probeAttempts + 1
         val attemptStartedAt = SystemClock.elapsedRealtime()
         val generation = tunnelGeneration
+        val transportGenerationAtStart = transportGeneration
+        val probeTransport = transport
         try {
             executor.execute {
-                val result = transport?.exchange(probeQuery())
+                val result = probeTransport?.exchange(probeQuery())
                 val attemptMillis = SystemClock.elapsedRealtime() - attemptStartedAt
                 mainHandler.post {
-                    // A result from a tunnel that has already been replaced must not touch this one.
-                    if (generation != tunnelGeneration || !running || failingOpen) {
+                    // A result from a tunnel or transport that has already been replaced must not
+                    // touch this one.
+                    if (generation != tunnelGeneration ||
+                        transportGenerationAtStart != transportGeneration ||
+                        !running ||
+                        failingOpen
+                    ) {
                         verificationInFlight.set(false)
+                        if (running && !failingOpen && generation == tunnelGeneration &&
+                            transportGenerationAtStart != transportGeneration &&
+                            ProtectionStatusHolder.state == ProtectionState.STARTING
+                        ) {
+                            mainHandler.post { verifyDnsRoundTrip() }
+                        }
                         return@post
                     }
                     logStartupDebug(
@@ -1133,6 +1531,8 @@ class KuiesVpnService : VpnService() {
     private fun verifyBackupAtStartup() {
         val executor = workers
         val generation = tunnelGeneration
+        val transportGenerationAtStart = transportGeneration
+        val probeTransport = backupTransport
         if (executor == null) {
             verificationInFlight.set(false)
             requestFailOpen(ProtectionError.TUN_ESTABLISH_FAILED)
@@ -1140,10 +1540,22 @@ class KuiesVpnService : VpnService() {
         }
         try {
             executor.execute {
-                val result = backupTransport?.exchange(probeQuery())
+                val result = probeTransport?.exchange(probeQuery())
                 mainHandler.post {
                     verificationInFlight.set(false)
-                    if (generation != tunnelGeneration || !running || failingOpen) return@post
+                    if (generation != tunnelGeneration ||
+                        transportGenerationAtStart != transportGeneration ||
+                        !running ||
+                        failingOpen
+                    ) {
+                        if (running && !failingOpen && generation == tunnelGeneration &&
+                            transportGenerationAtStart != transportGeneration &&
+                            ProtectionStatusHolder.state == ProtectionState.STARTING
+                        ) {
+                            mainHandler.post { verifyDnsRoundTrip() }
+                        }
+                        return@post
+                    }
                     logStartupDebug("dnsVerifyBackup result=${describeOutcome(result)}")
                     when (result) {
                         is DohResult.Success -> {
@@ -1227,6 +1639,7 @@ class KuiesVpnService : VpnService() {
     private fun probeBackupAndSwitch() {
         if (!backupProbeInFlight.compareAndSet(false, true)) return
         val generation = tunnelGeneration
+        val transportGenerationAtStart = transportGeneration
         val executor = workers
         val probe = backupTransport
         if (executor == null || probe == null) {
@@ -1241,7 +1654,22 @@ class KuiesVpnService : VpnService() {
                 val result = probe.exchange(probeQuery())
                 mainHandler.post {
                     backupProbeInFlight.set(false)
-                    if (generation != tunnelGeneration || !running || failingOpen) return@post
+                    if (generation != tunnelGeneration ||
+                        transportGenerationAtStart != transportGeneration ||
+                        !running ||
+                        failingOpen
+                    ) {
+                        if (running && !failingOpen && generation == tunnelGeneration &&
+                            transportGenerationAtStart != transportGeneration &&
+                            fallback?.pendingAction == DnsFallbackMachine.PendingAction.PROBE_BACKUP
+                        ) {
+                            mainHandler.postDelayed(
+                                { if (running) probeBackupAndSwitch() },
+                                TransportSwitchPolicy.STALE_PROBE_RETRY_MILLIS
+                            )
+                        }
+                        return@post
+                    }
                     val machine = fallback ?: return@post
                     if (result is DohResult.Success) {
                         val decision = machine.onBackupProbeSuccess(SystemClock.elapsedRealtime())
@@ -1288,6 +1716,7 @@ class KuiesVpnService : VpnService() {
             return
         }
         val generation = tunnelGeneration
+        val transportGenerationAtStart = transportGeneration
         val executor = workers
         val probe = transport
         if (executor == null || probe == null) {
@@ -1299,7 +1728,18 @@ class KuiesVpnService : VpnService() {
                 val result = probe.exchange(probeQuery())
                 mainHandler.post {
                     recoveryProbeInFlight.set(false)
-                    if (generation != tunnelGeneration || !running || failingOpen) return@post
+                    if (generation != tunnelGeneration ||
+                        transportGenerationAtStart != transportGeneration ||
+                        !running ||
+                        failingOpen
+                    ) {
+                        if (running && !failingOpen && generation == tunnelGeneration &&
+                            transportGenerationAtStart != transportGeneration
+                        ) {
+                            scheduleRecoveryProbe()
+                        }
+                        return@post
+                    }
                     val current = fallback ?: return@post
                     if (result is DohResult.Success) {
                         if (current.onPrimaryProbeSuccess() ==
@@ -1360,6 +1800,7 @@ class KuiesVpnService : VpnService() {
     private fun verifyPrimaryForDisable() {
         if (!disableVerifyInFlight.compareAndSet(false, true)) return
         val generation = tunnelGeneration
+        val transportGenerationAtStart = transportGeneration
         val executor = workers
         val probe = transport
         if (executor == null || probe == null) {
@@ -1374,7 +1815,23 @@ class KuiesVpnService : VpnService() {
                 val result = probe.exchange(probeQuery())
                 mainHandler.post {
                     disableVerifyInFlight.set(false)
-                    if (generation != tunnelGeneration || !running || failingOpen) return@post
+                    if (generation != tunnelGeneration ||
+                        transportGenerationAtStart != transportGeneration ||
+                        !running ||
+                        failingOpen
+                    ) {
+                        if (running && !failingOpen && generation == tunnelGeneration &&
+                            transportGenerationAtStart != transportGeneration &&
+                            fallback?.pendingAction ==
+                            DnsFallbackMachine.PendingAction.VERIFY_PRIMARY_FOR_DISABLE
+                        ) {
+                            mainHandler.postDelayed(
+                                { if (running) verifyPrimaryForDisable() },
+                                TransportSwitchPolicy.STALE_PROBE_RETRY_MILLIS
+                            )
+                        }
+                        return@post
+                    }
                     val current = fallback ?: return@post
                     if (result is DohResult.Success) {
                         if (current.onDisableVerificationSuccess() == DnsFallbackDecision.DISABLED) {
@@ -1489,6 +1946,12 @@ class KuiesVpnService : VpnService() {
 
         // Cancel any pending callbacks, such as probe retries
         mainHandler.removeCallbacksAndMessages(null)
+        alignScheduled = false
+
+        val pendingToClose = pendingSwitch
+        pendingSwitch = null
+        transportGeneration++
+        switchFailureGrace.close()
 
         runCatching { tunnelOutput?.flush() }
         // Closing the tunnel descriptor unblocks the reader thread.
@@ -1498,15 +1961,17 @@ class KuiesVpnService : VpnService() {
         tunnelOutput = null
 
         val transportToClose = transport
-        transport = null
-        if (transportToClose != null) {
-            Thread({ runCatching { transportToClose.close() } }, "kuies-doh-teardown").start()
-        }
         val backupToClose = backupTransport
+        transport = null
         backupTransport = null
-        if (backupToClose != null) {
-            Thread({ runCatching { backupToClose.close() } }, "kuies-backup-teardown").start()
-        }
+        closeTransportsAsync(
+            transportToClose,
+            backupToClose,
+            pendingToClose?.previousTransport,
+            pendingToClose?.previousBackup,
+            pendingToClose?.targetTransport,
+            pendingToClose?.targetBackup
+        )
         fallback = null
         startupTriedBackup = false
 
@@ -1527,6 +1992,7 @@ class KuiesVpnService : VpnService() {
         startupUnderlying = null
         appliedUnderlying = null
         detectedUnderlying.clear()
+        underlyingSwitcher.reset()
         probeAttempts = 0
         startupBudget = null
         startupTimeline = null
@@ -1637,6 +2103,7 @@ class KuiesVpnService : VpnService() {
         const val ACTION_DNS_FALLBACK_CHANGED = "tw.kuies.block.action.DNS_FALLBACK_CHANGED"
         private const val EXCLUSION_REBUILD_DEBOUNCE_MILLIS = 250L
         private const val DNS_FALLBACK_CHANGE_DEBOUNCE_MILLIS = 250L
+        private const val UNDERLYING_ALIGN_COALESCE_MILLIS = 80L
         private const val DEFAULT_MTU = 1500
         private const val PROBE_ATTEMPTS = 3
         private const val PROBE_EDNS_PAYLOAD = 4096
