@@ -25,6 +25,38 @@ enum class FilterDecision {
 data class ManualRule(val domain: String, val scope: MatchScope = MatchScope.SUBDOMAIN)
 
 /**
+ * One contributing list's rules, kept beside the merged union for attribution only.
+ *
+ * [displayName] is a safe label (built-in display name or a cleaned legacy name); it never contains
+ * a URL, a query or a rule. The sets are the same immutable sorted sets the union was built from,
+ * so attribution needs no scan and no per-query allocation beyond the suffix chain.
+ */
+data class FilterSourceRules(
+    val id: String,
+    val displayName: String,
+    val builtIn: Boolean,
+    val blocked: DomainSet,
+    val allowed: DomainSet
+)
+
+/**
+ * Which source(s) matched a query, computed only after a decision is already known.
+ *
+ * [matchedBlockSourceIds] / [matchedAllowSourceIds] list every contributing source whose set
+ * matched, in published order. [attributedSourceId] is the explainable owner: the first matching
+ * source in that same order (manual rules would win first if a future version published them).
+ * The union decision in [FilterSnapshot.decide] is unchanged and consistent with this priority.
+ */
+data class RuleAttribution(
+    val decision: FilterDecision,
+    val attributedSourceId: String? = null,
+    val attributedSourceName: String? = null,
+    val matchedBlockSourceIds: List<String> = emptyList(),
+    val matchedAllowSourceIds: List<String> = emptyList(),
+    val manualMatched: Boolean = false
+)
+
+/**
  * The complete rule set the engine consults, in one immutable value.
  *
  * Immutability is what makes the packet path safe: an update publishes a whole new snapshot and
@@ -43,7 +75,16 @@ class FilterSnapshot private constructor(
     private val subscriptionAllow: DomainSet,
     private val subscriptionBlock: DomainSet,
     val version: Long,
-    val subscriptionRuleCount: Int
+    val subscriptionRuleCount: Int,
+    /** Per-source rules for attribution; the merged union above is still what decides a query. */
+    val sources: List<FilterSourceRules> = emptyList(),
+    /** "mode|profile|selectedSources" so a strength or mode change can be told apart. */
+    val modeSignature: String = "",
+    /**
+     * Precomputed list-set signature for rule-hit statistics, built once per published snapshot
+     * (off the query path). The packet path only compares this cached string and never scans a list.
+     */
+    val ruleHitSignature: String = ""
 ) {
 
     /** True when no source contributes any rule yet, i.e. nothing can be decided locally. */
@@ -79,10 +120,72 @@ class FilterSnapshot private constructor(
     fun decideRaw(domain: String): FilterDecision =
         DomainName.normalise(domain)?.let { decide(it) } ?: FilterDecision.UPSTREAM
 
+    /**
+     * Consistent attribution for an already-decided query name.
+     *
+     * Priority mirrors [decide]: manual allow, manual block, subscription allow, subscription
+     * block. [decide] is still the single source of truth for BLOCK versus UPSTREAM; this only
+     * explains which list(s) matched, so a query is never counted twice and never misattributed.
+     */
+    fun attribute(domain: String): RuleAttribution {
+        if (domain.isEmpty()) return RuleAttribution(FilterDecision.UPSTREAM)
+        val chain = DomainName.suffixChain(domain)
+        val manualAllow = userAllowExact.contains(domain) || matchesSubdomain(userAllowSubdomain, chain)
+        val manualBlock = userBlockExact.contains(domain) || matchesSubdomain(userBlockSubdomain, chain)
+        val matchedAllow = sources.filter { matchesSubdomain(it.allowed, chain) }.map { it.id }
+        val matchedBlock = sources.filter { matchesSubdomain(it.blocked, chain) }.map { it.id }
+        if (manualAllow) {
+            return RuleAttribution(
+                decision = FilterDecision.ALLOW,
+                attributedSourceId = MANUAL_ALLOW_ID,
+                attributedSourceName = MANUAL_ALLOW_NAME,
+                matchedBlockSourceIds = matchedBlock,
+                matchedAllowSourceIds = matchedAllow,
+                manualMatched = true
+            )
+        }
+        if (manualBlock) {
+            return RuleAttribution(
+                decision = FilterDecision.BLOCK,
+                attributedSourceId = MANUAL_BLOCK_ID,
+                attributedSourceName = MANUAL_BLOCK_NAME,
+                matchedBlockSourceIds = matchedBlock,
+                matchedAllowSourceIds = matchedAllow,
+                manualMatched = true
+            )
+        }
+        if (matchedAllow.isNotEmpty()) {
+            val first = sources.first { it.id == matchedAllow.first() }
+            return RuleAttribution(
+                decision = FilterDecision.ALLOW,
+                attributedSourceId = first.id,
+                attributedSourceName = first.displayName,
+                matchedBlockSourceIds = matchedBlock,
+                matchedAllowSourceIds = matchedAllow
+            )
+        }
+        if (matchedBlock.isNotEmpty()) {
+            val first = sources.first { it.id == matchedBlock.first() }
+            return RuleAttribution(
+                decision = FilterDecision.BLOCK,
+                attributedSourceId = first.id,
+                attributedSourceName = first.displayName,
+                matchedBlockSourceIds = matchedBlock,
+                matchedAllowSourceIds = matchedAllow
+            )
+        }
+        return RuleAttribution(FilterDecision.UPSTREAM)
+    }
+
     private fun matchesSubdomain(set: DomainSet, chain: List<String>): Boolean =
         !set.isEmpty && set.containsAny(chain)
 
     companion object {
+        const val MANUAL_ALLOW_ID = "manual_allow"
+        const val MANUAL_BLOCK_ID = "manual_block"
+        private const val MANUAL_ALLOW_NAME = "手動允許規則"
+        private const val MANUAL_BLOCK_NAME = "手動封鎖規則"
+
         val EMPTY = FilterSnapshot(
             userAllowExact = DomainSet.EMPTY,
             userAllowSubdomain = DomainSet.EMPTY,
@@ -107,7 +210,9 @@ class FilterSnapshot private constructor(
             manualBlock: Collection<ManualRule> = emptyList(),
             subscriptionBlock: DomainSet = DomainSet.EMPTY,
             subscriptionAllow: DomainSet = DomainSet.EMPTY,
-            version: Long = 0L
+            version: Long = 0L,
+            sources: List<FilterSourceRules> = emptyList(),
+            modeSignature: String = ""
         ): FilterSnapshot {
             val allowExact = ArrayList<String>()
             val allowSubdomain = ArrayList<String>()
@@ -124,7 +229,10 @@ class FilterSnapshot private constructor(
                 subscriptionAllow = subscriptionAllow,
                 subscriptionBlock = subscriptionBlock,
                 version = version,
-                subscriptionRuleCount = subscriptionBlock.size + subscriptionAllow.size
+                subscriptionRuleCount = subscriptionBlock.size + subscriptionAllow.size,
+                sources = sources,
+                modeSignature = modeSignature,
+                ruleHitSignature = RuleHitStatsPolicy.sourceSignatureFor(sources)
             )
         }
 

@@ -109,6 +109,9 @@ fun SettingsScreen(
     onOpenInstallPermission: () -> Unit,
     onDismissUpdateDialog: () -> Unit,
     onOpenInterceptionStrength: () -> Unit,
+    onOpenDnsHealth: () -> Unit = {},
+    onOpenRuleStats: () -> Unit = {},
+    filterPausedByUser: Boolean = false,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -128,6 +131,7 @@ fun SettingsScreen(
             privateDnsMode = privateDnsMode,
             protectionState = protectionState,
             isServiceRunning = isServiceRunning,
+            pausedByUser = filterPausedByUser,
             onOpenStrength = onOpenInterceptionStrength
         )
         FilterSourceSection(
@@ -144,6 +148,10 @@ fun SettingsScreen(
             anotherVpnActive = anotherVpnActive,
             onSetEnabled = onSetBootAutostart,
             onOpenVpnSettings = onOpenVpnSettings
+        )
+        HealthToolsSection(
+            onOpenDnsHealth = onOpenDnsHealth,
+            onOpenRuleStats = onOpenRuleStats
         )
         GuideSection(onReplayGuide = onReplayGuide)
         PrivacySection()
@@ -370,6 +378,7 @@ private fun InterceptionStrengthSection(
     privateDnsMode: PrivateDnsMode,
     protectionState: ProtectionState,
     isServiceRunning: Boolean,
+    pausedByUser: Boolean,
     onOpenStrength: () -> Unit
 ) {
     val modeLabel = status?.let { FilterPresentation.modeSummaryLabel(it.mode) }
@@ -389,7 +398,13 @@ private fun InterceptionStrengthSection(
         LabeledValue(
             label = stringResource(R.string.filter_state_label),
             value = status?.let {
-                FilterPresentation.stateLabel(it, privateDnsMode, protectionState, isServiceRunning)
+                FilterPresentation.stateLabel(
+                    it,
+                    privateDnsMode,
+                    protectionState,
+                    isServiceRunning,
+                    pausedByUser
+                )
             } ?: stringResource(R.string.filter_state_label_loading)
         )
     }
@@ -479,6 +494,32 @@ private fun SettingsHeader(onBack: () -> Unit) {
             style = MaterialTheme.typography.titleLarge,
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+/** Entry card for the v0.7.2 health/self-diagnostic page and the list-level rule-hit statistics. */
+@Composable
+private fun HealthToolsSection(
+    onOpenDnsHealth: () -> Unit,
+    onOpenRuleStats: () -> Unit
+) {
+    SectionCard(
+        title = stringResource(R.string.settings_health_section),
+        subtitle = stringResource(R.string.settings_health_section_body),
+        iconRes = R.drawable.ic_server
+    ) {
+        KuiesSettingsRow(
+            iconRes = R.drawable.ic_dns,
+            title = stringResource(R.string.settings_health_open),
+            subtitle = stringResource(R.string.settings_health_open_body),
+            onClick = onOpenDnsHealth
+        )
+        KuiesSettingsRow(
+            iconRes = R.drawable.ic_layers,
+            title = stringResource(R.string.rule_stats_title),
+            subtitle = stringResource(R.string.settings_rule_stats_open_body),
+            onClick = onOpenRuleStats
         )
     }
 }

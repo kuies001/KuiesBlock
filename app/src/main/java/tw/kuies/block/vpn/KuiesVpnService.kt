@@ -48,7 +48,9 @@ import tw.kuies.block.core.ProtectionStatusHolder
 import tw.kuies.block.data.AppExclusionApplyStatus
 import tw.kuies.block.data.AppExclusionStore
 import tw.kuies.block.data.AppSettingsStore
+import tw.kuies.block.data.DnsHealthRepository
 import tw.kuies.block.data.DnsStatsRepository
+import tw.kuies.block.data.RuleHitStatsRepository
 import tw.kuies.block.dns.DnsConfig
 import tw.kuies.block.dns.DnsConfigStore
 import tw.kuies.block.dns.DnsFallbackDecision
@@ -56,11 +58,15 @@ import tw.kuies.block.dns.DnsFallbackMachine
 import tw.kuies.block.dns.DnsFallbackPolicy
 import tw.kuies.block.dns.DnsFallbackStatus
 import tw.kuies.block.dns.DnsProtocol
+import tw.kuies.block.dns.DnsResponseHealth
+import tw.kuies.block.dns.DnsResponseHealthPolicy
 import tw.kuies.block.dns.DnsUpstreamRole
 import tw.kuies.block.dns.DnsUpstreamServingPolicy
 import tw.kuies.block.dns.PrivateDnsSettings
 import tw.kuies.block.dns.message.DnsMessageReader
 import tw.kuies.block.dns.message.DnsMessageWriter
+import tw.kuies.block.dns.message.DnsRcode
+import tw.kuies.block.dns.message.DnsResponseOutcome
 import tw.kuies.block.dns.packet.DnsReplyPolicy
 import tw.kuies.block.dns.packet.DnsTunnelOutcome
 import tw.kuies.block.dns.packet.DnsTunnelPacketParser
@@ -78,6 +84,7 @@ import tw.kuies.block.doh.PlainDnsBootstrap
 import tw.kuies.block.doh.VpnSocketProtector
 import tw.kuies.block.doh.toProtectionError
 import tw.kuies.block.filter.FilterCoordinatorHolder
+import tw.kuies.block.filter.FilterPauseHolder
 import tw.kuies.block.filter.FilterSnapshotHolder
 import tw.kuies.block.filter.LocalFilterStats
 
@@ -363,7 +370,11 @@ class KuiesVpnService : VpnService() {
         startupBudget = StartupBudget(STARTUP_TOTAL_TIMEOUT_MILLIS) { SystemClock.elapsedRealtime() }
         // A hard ceiling: the UI can never sit on 「準備中」 longer than this, whatever happens.
         mainHandler.postDelayed(startupWatchdog, STARTUP_TOTAL_TIMEOUT_MILLIS)
+        activeService = this
         DnsStatsRepository.attach(this)
+        DnsHealthRepository.attach(this)
+        RuleHitStatsRepository.attach(this)
+        FilterPauseHolder.attach(this)
         notifications.ensureChannel()
         notifications.cancelStopped()
         startForegroundCompat(
@@ -1066,6 +1077,7 @@ class KuiesVpnService : VpnService() {
             return
         }
         val query = probeQuery()
+        DnsHealthRepository.recordProbe()
         val thread = Thread({
             val success = runCatching { probe.exchange(query) }.getOrNull() is DohResult.Success
             mainHandler.post {
@@ -1253,6 +1265,7 @@ class KuiesVpnService : VpnService() {
 
     private fun dispatch(query: TunnelDnsQuery) {
         DnsStatsRepository.recordQuery()
+        DnsHealthRepository.recordQuery()
         val executor = workers ?: return
         try {
             executor.execute { handleQuery(query) }
@@ -1267,14 +1280,33 @@ class KuiesVpnService : VpnService() {
     }
 
     private fun handleQuery(query: TunnelDnsQuery) {
-        // Local rules answer first, without contacting anyone. This runs on a worker thread, so a
-        // rule lookup never holds up the reader, and it is only ever reached by a query that actually
-        // came through the tunnel — the one situation in which local filtering can be in effect.
-        val localReply = localBlockReply(query)
-        if (localReply != null) {
-            LocalFilterStats.recordBlock()
-            writeBack(query, localReply)
-            return
+        // Local rules answer first, without contacting anyone, unless the user's bounded temporary
+        // pause is active. The pause only skips this local decision: the tunnel, the upstream DoH
+        // path and AdGuard Home filtering all stay exactly as they were.
+        if (!FilterPauseHolder.isPausedNow()) {
+            val snapshot = FilterSnapshotHolder.snapshot()
+            val mtu = routePlan?.mtu ?: DEFAULT_MTU
+            val budget = DnsReplyPolicy.udpPayloadBudget(
+                query.ednsUdpPayloadSize,
+                DnsReplyPolicy.ipv4UdpBudget(mtu)
+            )
+            when (val outcome = LocalDnsFilterPolicy.evaluate(query, snapshot, budget)) {
+                is LocalDnsDecision.Blocked -> {
+                    LocalFilterStats.recordBlock()
+                    // Attribution uses the domain in memory only; nothing about it is stored.
+                    RuleHitStatsRepository.recordBlock(outcome.domain, snapshot)
+                    DnsHealthRepository.recordLocalBlock()
+                    writeBack(query, outcome.reply)
+                    return
+                }
+                is LocalDnsDecision.Allowed -> {
+                    RuleHitStatsRepository.recordAllow(outcome.domain, snapshot)
+                    DnsHealthRepository.recordLocalAllow()
+                }
+                LocalDnsDecision.NotMatched,
+                LocalDnsDecision.NoRules,
+                LocalDnsDecision.CannotReply -> Unit
+            }
         }
         val machine = fallback
         val role = DnsUpstreamServingPolicy.servingRole(
@@ -1292,20 +1324,41 @@ class KuiesVpnService : VpnService() {
         val transportGenerationAtStart = transportGeneration
         if (probeTransport == null) {
             writeBack(query, servfail(query))
-            onTransportFailure(role, DohFailure.CONNECT_FAILED)
+            onTransportFailure(role, DohFailure.CONNECT_FAILED, latencyMillis = null)
             return
         }
-        when (val result = probeTransport.exchange(query.queryBytes)) {
+        val exchangeStartedAt = SystemClock.elapsedRealtime()
+        val result = probeTransport.exchange(query.queryBytes)
+        val exchangeMillis = (SystemClock.elapsedRealtime() - exchangeStartedAt).coerceAtLeast(0L)
+        when (result) {
             is DohResult.Failure -> {
                 Log.w(TAG, "DoH exchange failed on $role: ${result.failure}")
                 writeBack(query, servfail(query))
                 if (transportGenerationAtStart == transportGeneration) {
-                    onTransportFailure(role, result.failure)
+                    onTransportFailure(role, result.failure, exchangeMillis)
                 } else {
+                    // A transport that was replaced mid-flight is a handover transient, not an
+                    // upstream fault: keep it out of the success-rate denominator.
+                    DnsHealthRepository.recordTransientSwitchFailure()
                     logStartupDebug("dnsFailureDuringSwitch detail=staleTransport")
                 }
             }
             is DohResult.Success -> {
+                when (DnsResponseHealthPolicy.classify(responseRcode(result.responseBytes))) {
+                    DnsResponseHealth.OK -> DnsHealthRepository.recordUpstreamSuccess(
+                        latencyMillis = exchangeMillis,
+                        nxdomain = false
+                    )
+                    DnsResponseHealth.NXDOMAIN -> DnsHealthRepository.recordUpstreamSuccess(
+                        latencyMillis = exchangeMillis,
+                        nxdomain = true
+                    )
+                    // Protocol-valid response (the path works) but not a successful resolution:
+                    // count it as an upstream failure in the health denominator only.
+                    DnsResponseHealth.UPSTREAM_ERROR,
+                    DnsResponseHealth.UNPARSEABLE ->
+                        DnsHealthRepository.recordUpstreamFailure(exchangeMillis)
+                }
                 if (machine?.onQuerySuccess(role) ==
                     DnsFallbackDecision.CANCELLED_BACKUP_PROBE
                 ) {
@@ -1314,6 +1367,12 @@ class KuiesVpnService : VpnService() {
                 writeUpstreamResponse(query, result.responseBytes)
             }
         }
+    }
+
+    /** The rcode of a validated upstream response, or null if it cannot be read. */
+    private fun responseRcode(responseBytes: ByteArray): DnsRcode? {
+        val parsed = DnsMessageReader.readResponse(responseBytes, responseBytes.size)
+        return (parsed as? DnsResponseOutcome.Ok)?.response?.rcode
     }
 
     private fun transportFor(role: DnsUpstreamRole): DohTransport? =
@@ -1339,23 +1398,6 @@ class KuiesVpnService : VpnService() {
     private fun servfail(query: TunnelDnsQuery): ByteArray =
         DnsMessageWriter.servfail(query.queryBytes, query.queryLength)
 
-    /**
-     * The reply the local rules produce for [query], or null to let it continue upstream.
-     *
-     * The snapshot is read per query — a volatile read of an immutable value — so an update that
-     * lands mid-flight simply applies to the next query with no restart and no lock on this path.
-     */
-    private fun localBlockReply(query: TunnelDnsQuery): ByteArray? {
-        val snapshot = FilterSnapshotHolder.snapshot()
-        if (snapshot.isEmpty) return null
-        val mtu = routePlan?.mtu ?: DEFAULT_MTU
-        val budget = DnsReplyPolicy.udpPayloadBudget(
-            query.ednsUdpPayloadSize,
-            DnsReplyPolicy.ipv4UdpBudget(mtu)
-        )
-        return LocalDnsFilterPolicy.blockReply(query, snapshot, budget)
-    }
-
     private fun writeBack(query: TunnelDnsQuery, dnsPayload: ByteArray) {
         val output = tunnelOutput ?: return
         val plan = routePlan ?: return
@@ -1374,15 +1416,21 @@ class KuiesVpnService : VpnService() {
         }
     }
 
-    private fun onTransportFailure(role: DnsUpstreamRole, failure: DohFailure) {
+    private fun onTransportFailure(
+        role: DnsUpstreamRole,
+        failure: DohFailure,
+        latencyMillis: Long?
+    ) {
         DnsStatsRepository.recordFailure()
         if (!switchFailureGrace.allowsFailureCounting(SystemClock.elapsedRealtime())) {
             // A handover briefly cancels in-flight connections. Counting those as upstream failures
             // would move to the backup (or fail open) while the network is still settling. The
             // grace window is bounded, so a real outage still reaches the normal thresholds.
+            DnsHealthRepository.recordTransientSwitchFailure()
             logStartupDebug("dnsFailureDuringSwitch role=$role failure=$failure")
             return
         }
+        DnsHealthRepository.recordUpstreamFailure(latencyMillis)
         val machine = fallback
         if (machine == null) {
             // Never silently keep sending to a path we cannot classify.
@@ -1431,6 +1479,7 @@ class KuiesVpnService : VpnService() {
         val probeTransport = transport
         try {
             executor.execute {
+                DnsHealthRepository.recordProbe()
                 val result = probeTransport?.exchange(probeQuery())
                 val attemptMillis = SystemClock.elapsedRealtime() - attemptStartedAt
                 mainHandler.post {
@@ -1540,6 +1589,7 @@ class KuiesVpnService : VpnService() {
         }
         try {
             executor.execute {
+                DnsHealthRepository.recordProbe()
                 val result = probeTransport?.exchange(probeQuery())
                 mainHandler.post {
                     verificationInFlight.set(false)
@@ -1569,6 +1619,7 @@ class KuiesVpnService : VpnService() {
                                 requestFailOpen(ProtectionError.DNS_UNREACHABLE)
                                 return@post
                             }
+                            DnsHealthRepository.recordFallbackSwitch()
                             announceFallback(DnsFallbackStatus.BACKUP)
                             markProtectionActive()
                             scheduleRecoveryProbe()
@@ -1651,6 +1702,7 @@ class KuiesVpnService : VpnService() {
         }
         try {
             executor.execute {
+                DnsHealthRepository.recordProbe()
                 val result = probe.exchange(probeQuery())
                 mainHandler.post {
                     backupProbeInFlight.set(false)
@@ -1674,6 +1726,7 @@ class KuiesVpnService : VpnService() {
                     if (result is DohResult.Success) {
                         val decision = machine.onBackupProbeSuccess(SystemClock.elapsedRealtime())
                         if (decision == DnsFallbackDecision.SWITCHED_TO_BACKUP) {
+                            DnsHealthRepository.recordFallbackSwitch()
                             Log.i(TAG, "Backup DoH verified; upstream switched without a tunnel rebuild.")
                             announceFallback(DnsFallbackStatus.BACKUP)
                             scheduleRecoveryProbe()
@@ -1725,6 +1778,7 @@ class KuiesVpnService : VpnService() {
         }
         try {
             executor.execute {
+                DnsHealthRepository.recordProbe()
                 val result = probe.exchange(probeQuery())
                 mainHandler.post {
                     recoveryProbeInFlight.set(false)
@@ -1745,6 +1799,7 @@ class KuiesVpnService : VpnService() {
                         if (current.onPrimaryProbeSuccess() ==
                             DnsFallbackDecision.SWITCHED_TO_PRIMARY
                         ) {
+                            DnsHealthRepository.recordFallbackSwitch()
                             Log.i(TAG, "Primary DoH recovered; upstream switched back without a tunnel rebuild.")
                             announceFallback(DnsFallbackStatus.PRIMARY)
                         }
@@ -1812,6 +1867,7 @@ class KuiesVpnService : VpnService() {
         }
         try {
             executor.execute {
+                DnsHealthRepository.recordProbe()
                 val result = probe.exchange(probeQuery())
                 mainHandler.post {
                     disableVerifyInFlight.set(false)
@@ -1835,6 +1891,7 @@ class KuiesVpnService : VpnService() {
                     val current = fallback ?: return@post
                     if (result is DohResult.Success) {
                         if (current.onDisableVerificationSuccess() == DnsFallbackDecision.DISABLED) {
+                            DnsHealthRepository.recordFallbackSwitch()
                             Log.i(TAG, "Primary verified; upstream returned to it and the backup is off.")
                             closeBackupTransport()
                             announceFallback(DnsFallbackStatus.DISABLED)
@@ -1925,6 +1982,7 @@ class KuiesVpnService : VpnService() {
         ProtectionStatusHolder.update(finalState, stopError, activeDnsPath)
         stopState = null
         stopError = null
+        if (activeService === this) activeService = null
         isRunning = false
         super.onDestroy()
     }
@@ -2001,6 +2059,8 @@ class KuiesVpnService : VpnService() {
         recoveryProbeInFlight.set(false)
         disableVerifyInFlight.set(false)
         DnsStatsRepository.persistNow()
+        DnsHealthRepository.persistNow()
+        RuleHitStatsRepository.persistNow()
     }
 
     private fun unregisterNetworkCallback() {
@@ -2144,6 +2204,18 @@ class KuiesVpnService : VpnService() {
         @Volatile
         var isRunning: Boolean = false
             internal set
+
+        /**
+         * The running service instance, used only so the self-diagnostic can protect its own
+         * outbound sockets from looping through our tunnel. Read-only exposure; nothing here can
+         * modify the VPN, its DNS settings or the backup state.
+         */
+        @Volatile
+        private var activeService: KuiesVpnService? = null
+
+        fun protectActiveSocket(socket: Socket): Boolean = activeService?.protect(socket) ?: false
+
+        fun protectActiveSocket(socket: DatagramSocket): Boolean = activeService?.protect(socket) ?: false
 
         /** Starts the tunnel. Only call after `VpnService.prepare()` has been granted. */
         fun start(context: Context) {

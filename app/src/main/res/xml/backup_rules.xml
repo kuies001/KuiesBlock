@@ -4,4 +4,5 @@
     <exclude domain="sharedpref" path="kuies_block_settings.xml" />
     <exclude domain="sharedpref" path="kuies_block_dns.xml" />
     <exclude domain="sharedpref" path="kuies_block_filter.xml" />
+    <exclude domain="sharedpref" path="kuies_block_stats.xml" />
 </full-backup-content>

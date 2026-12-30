@@ -35,23 +35,32 @@ import tw.kuies.block.data.AppExclusionApplyResult
 import tw.kuies.block.data.AppExclusionApplyStatus
 import tw.kuies.block.data.AppExclusionStore
 import tw.kuies.block.data.AppSettingsStore
+import tw.kuies.block.data.DnsHealthRepository
 import tw.kuies.block.data.DnsStatsRepository
 import tw.kuies.block.data.InstalledApp
 import tw.kuies.block.data.InstalledAppsRepository
 import tw.kuies.block.data.OnboardingGate
 import tw.kuies.block.data.ProtectionIntentStore
+import tw.kuies.block.data.RuleHitStatsRepository
 import tw.kuies.block.data.ThemeMode
+import tw.kuies.block.dns.DnsConfigStore
 import tw.kuies.block.dns.PrivateDnsSettings
+import tw.kuies.block.dns.SelfDiagnosticRunner
 import tw.kuies.block.filter.FilterAutoUpdateSettings
 import tw.kuies.block.filter.FilterAutoUpdateStore
 import tw.kuies.block.filter.FilterCoordinatorHolder
 import tw.kuies.block.filter.FilterIntervalSavePolicy
 import tw.kuies.block.filter.FilterMode
+import tw.kuies.block.filter.FilterPauseHolder
+import tw.kuies.block.filter.FilterPauseState
 import tw.kuies.block.filter.FilterSettingsStore
+import tw.kuies.block.filter.FilterSnapshotHolder
 import tw.kuies.block.filter.FilterSource
 import tw.kuies.block.filter.FilterStatus
 import tw.kuies.block.filter.FilterSyncPhase
 import tw.kuies.block.filter.FilterUpdateSchedulePolicy
+import tw.kuies.block.filter.LocalFilterPolicy
+import tw.kuies.block.filter.LocalFilterState
 import tw.kuies.block.filter.UpdateInterval
 import tw.kuies.block.filter.WorkManagerPeriodicUpdateScheduler
 import tw.kuies.block.power.BatteryOptimization
@@ -81,7 +90,14 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private enum class BlockDestination { HOME, SETTINGS, INTERCEPTION_STRENGTH, APP_PROTECTION }
+private enum class BlockDestination {
+    HOME,
+    SETTINGS,
+    INTERCEPTION_STRENGTH,
+    APP_PROTECTION,
+    DNS_HEALTH,
+    RULE_STATS
+}
 
 /** How long 過濾規則已更新 stays on screen after the coordinator really finished. */
 private const val FILTER_SUCCESS_NOTICE_MILLIS = 2_000L
@@ -108,12 +124,21 @@ fun KuiesBlockApp(
     val executor = remember { Executors.newSingleThreadExecutor() }
     val appListExecutor = remember { Executors.newSingleThreadExecutor() }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val diagnosticExecutor = remember {
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "kuies-self-diagnostic").apply { isDaemon = true }
+        }
+    }
+    var diagnosticState by remember { mutableStateOf<SelfDiagnosticUiState>(SelfDiagnosticUiState.Idle) }
+    var diagnosticRunner by remember { mutableStateOf<SelfDiagnosticRunner?>(null) }
 
     var destination by remember { mutableStateOf(BlockDestination.HOME) }
 
     // The per-app page is reachable from home and from no other screen now, but keeping the return
     // destination explicit means a later entry point cannot strand the back arrow on the wrong page.
     var appProtectionReturnTo by remember { mutableStateOf(BlockDestination.HOME) }
+    var healthReturnTo by remember { mutableStateOf(BlockDestination.HOME) }
+    var ruleStatsReturnTo by remember { mutableStateOf(BlockDestination.DNS_HEALTH) }
 
     // The first-run decision is made once, from what is already stored, and before this session
     // writes anything of its own: `syncEnvironment()` records the platform's authorization answer on
@@ -222,6 +247,9 @@ fun KuiesBlockApp(
 
     DisposableEffect(Unit) {
         DnsStatsRepository.attach(appContext)
+        DnsHealthRepository.attach(appContext)
+        RuleHitStatsRepository.attach(appContext)
+        FilterPauseHolder.attach(appContext)
         // Publish what is already stored — no network — so the settings screen shows the real state
         // the first time it is opened, and so a filter that was switched on earlier is in effect
         // without waiting for the tunnel.
@@ -251,10 +279,12 @@ fun KuiesBlockApp(
             // downloader remove its partial file. A completed APK stays only until the next check.
             updateJob?.cancel()
             updateInstallerScope.cancel()
+            diagnosticRunner?.cancel()
             // The update source built its own client, so its pool and its workers are released here.
             updateSource.close()
             executor.shutdownNow()
             appListExecutor.shutdownNow()
+            diagnosticExecutor.shutdownNow()
         }
     }
 
@@ -273,6 +303,16 @@ fun KuiesBlockApp(
                 }
             is AppExclusionApplyResult.Failed -> appProtectionStatus = AppProtectionStatus.FAILED
             null -> Unit
+        }
+    }
+
+    // Counts the visible 5-minute pause down once per second; runs only while a pause is active so
+    // there is no background polling when idle. The service enforces the deadline itself with the
+    // monotonic clock, so this ticker is only for display and for clearing an expired record.
+    LaunchedEffect(FilterPauseHolder.state is FilterPauseState.Paused) {
+        while (FilterPauseHolder.state is FilterPauseState.Paused) {
+            delay(1_000L)
+            FilterPauseHolder.refresh()
         }
     }
 
@@ -496,6 +536,8 @@ fun KuiesBlockApp(
         vpnAuthorized = granted
         settingsStore.setVpnAuthorizationGranted(granted)
         DnsStatsRepository.refresh()
+        DnsHealthRepository.refresh()
+        FilterPauseHolder.refresh()
         // Re-read on every resume: the strength section must never describe a Private DNS mode the
         // user has already changed in Android's settings and come back from.
         privateDnsMode = PrivateDnsSettings.read(appContext).mode
@@ -612,6 +654,57 @@ fun KuiesBlockApp(
                 Toast.LENGTH_SHORT
             ).show()
         }
+    }
+
+    /**
+     * Runs the non-destructive self-diagnostic once, off the main thread. It only reads the stored
+     * configuration and probes the configured endpoints with a fixed public test domain; it never
+     * changes DNS, Private DNS, the VPN or the backup state, and its probes do not touch the
+     * user-visible query statistics.
+     */
+    fun runSelfDiagnostic() {
+        if (diagnosticState == SelfDiagnosticUiState.Running) return
+        val snapshot = FilterSnapshotHolder.snapshot()
+        val runner = SelfDiagnosticRunner(
+            context = appContext,
+            config = DnsConfigStore(appContext).load(),
+            backupEnabled = settingsStore.load().dnsAutoFallbackEnabled,
+            privateDnsMode = privateDnsMode,
+            usableRuleCount = snapshot.subscriptionRuleCount + snapshot.userRuleCount,
+            pausedByUser = FilterPauseHolder.isPausedNow()
+        )
+        diagnosticRunner = runner
+        diagnosticState = SelfDiagnosticUiState.Running
+        diagnosticExecutor.execute {
+            val report = runCatching { runner.run() }.getOrNull()
+            mainHandler.post {
+                if (diagnosticRunner === runner) {
+                    diagnosticRunner = null
+                    diagnosticState = if (report == null) {
+                        SelfDiagnosticUiState.Idle
+                    } else {
+                        SelfDiagnosticUiState.Done(report)
+                    }
+                }
+            }
+        }
+    }
+
+    /** Cancels a running diagnostic; its transports are closed and no partial result is shown. */
+    fun cancelSelfDiagnostic() {
+        diagnosticRunner?.cancel()
+        diagnosticRunner = null
+        diagnosticState = SelfDiagnosticUiState.Idle
+    }
+
+    /** Starts the bounded 5-minute pause of local filtering only. */
+    fun pauseLocalFilter() {
+        FilterPauseHolder.pause()
+    }
+
+    /** Ends the pause immediately, restoring the original local rules. */
+    fun resumeLocalFilter() {
+        FilterPauseHolder.resume()
     }
 
     fun setBootAutostart(enabled: Boolean) {
@@ -783,6 +876,12 @@ fun KuiesBlockApp(
             if (event == Lifecycle.Event.ON_RESUME) {
                 syncEnvironment()
             }
+            if (event == Lifecycle.Event.ON_STOP) {
+                // Flush the bounded aggregates when the UI leaves the foreground so a later process
+                // death (e.g. an in-app update) keeps the statistics that were already shown.
+                DnsHealthRepository.persistNow()
+                RuleHitStatsRepository.persistNow()
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -790,6 +889,20 @@ fun KuiesBlockApp(
 
     val protectionState = ProtectionStatusHolder.state
     val protectionError = ProtectionStatusHolder.error
+
+    // Observable read models for the new v0.7.2 UI. Reading these Compose states here means a new
+    // query, a list change or a pause state change recomposes the affected screens.
+    val dnsHealthSummary = DnsHealthRepository.summary
+    val filterPauseState = FilterPauseHolder.state
+    val ruleStatsData = RuleHitStatsRepository.data
+    val currentRuleCount = FilterSnapshotHolder.snapshot().let {
+        it.subscriptionRuleCount + it.userRuleCount
+    }
+    val pausedByUser = filterPauseState is FilterPauseState.Paused
+    val localFilterState = LocalFilterPolicy.state(privateDnsMode, currentRuleCount, pausedByUser)
+    val canPauseLocalFilter = ProtectionStateRules.isInterceptionActive(protectionState) &&
+        LocalFilterPolicy.state(privateDnsMode, currentRuleCount, pausedByUser = false) ==
+        LocalFilterState.ACTIVE
 
     fun leaveGuide(completed: Boolean) {
         // Read before it is cleared: a replay returns to settings, a first run to the home screen.
@@ -862,6 +975,15 @@ fun KuiesBlockApp(
                 destination = BlockDestination.APP_PROTECTION
             },
             onOpenSettings = { destination = BlockDestination.SETTINGS },
+            dnsHealthSummary = dnsHealthSummary,
+            filterPauseState = filterPauseState,
+            canPauseLocalFilter = canPauseLocalFilter,
+            onPauseLocalFilter = { pauseLocalFilter() },
+            onResumeLocalFilter = { resumeLocalFilter() },
+            onOpenDnsHealth = {
+                healthReturnTo = BlockDestination.HOME
+                destination = BlockDestination.DNS_HEALTH
+            },
             dnsResolvedOutsideTunnel =
                 ProtectionStatusHolder.dnsPath == tw.kuies.block.core.DnsPath.SYSTEM_PRIVATE_DNS,
             modifier = modifier
@@ -908,6 +1030,15 @@ fun KuiesBlockApp(
             onOpenInstallPermission = { openInstallPermissionSettings() },
             onDismissUpdateDialog = { dismissUpdateDialog() },
             onOpenInterceptionStrength = { destination = BlockDestination.INTERCEPTION_STRENGTH },
+            onOpenDnsHealth = {
+                healthReturnTo = BlockDestination.SETTINGS
+                destination = BlockDestination.DNS_HEALTH
+            },
+            onOpenRuleStats = {
+                ruleStatsReturnTo = BlockDestination.SETTINGS
+                destination = BlockDestination.RULE_STATS
+            },
+            filterPausedByUser = pausedByUser,
             onBack = { destination = BlockDestination.HOME },
             modifier = modifier
         )
@@ -921,7 +1052,8 @@ fun KuiesBlockApp(
             onSelectMode = { mode -> selectFilterMode(mode) },
             onSetSourceSelected = { source, selected -> selectFilterSource(source, selected) },
             onBack = { destination = BlockDestination.SETTINGS },
-            modifier = modifier
+            modifier = modifier,
+            pausedByUser = pausedByUser
         )
 
         BlockDestination.APP_PROTECTION -> AppProtectionScreen(
@@ -936,6 +1068,32 @@ fun KuiesBlockApp(
             },
             onRestoreAll = { restoreAllAppProtection() },
             onBack = { destination = BlockDestination.SETTINGS },
+            modifier = modifier
+        )
+
+        BlockDestination.DNS_HEALTH -> DnsHealthScreen(
+            summary = dnsHealthSummary,
+            privateDnsMode = privateDnsMode,
+            diagnosticState = diagnosticState,
+            onRunDiagnostic = { runSelfDiagnostic() },
+            onCancelDiagnostic = { cancelSelfDiagnostic() },
+            onOpenRuleStats = {
+                ruleStatsReturnTo = BlockDestination.DNS_HEALTH
+                destination = BlockDestination.RULE_STATS
+            },
+            onBack = {
+                if (diagnosticState == SelfDiagnosticUiState.Running) cancelSelfDiagnostic()
+                destination = healthReturnTo
+            },
+            modifier = modifier
+        )
+
+        BlockDestination.RULE_STATS -> RuleStatsScreen(
+            data = ruleStatsData,
+            protectionActive = ProtectionStateRules.isInterceptionActive(protectionState),
+            localFilterState = localFilterState,
+            pauseRemainingMillis = (filterPauseState as? FilterPauseState.Paused)?.remainingMillis,
+            onBack = { destination = ruleStatsReturnTo },
             modifier = modifier
         )
     }
