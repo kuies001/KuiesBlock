@@ -93,7 +93,8 @@ object FilterPresentation {
         status: FilterStatus,
         privateDnsMode: PrivateDnsMode,
         protectionState: ProtectionState,
-        isServiceRunning: Boolean = false
+        isServiceRunning: Boolean = false,
+        pausedByUser: Boolean = false
     ): String {
         if (!ProtectionStateRules.isInterceptionActive(protectionState)) {
             return when (protectionState) {
@@ -110,11 +111,14 @@ object FilterPresentation {
             }
         }
 
-        return when (LocalFilterPolicy.state(privateDnsMode, status.effectiveRuleCount)) {
+        return when (LocalFilterPolicy.state(privateDnsMode, status.effectiveRuleCount, pausedByUser)) {
             // Strict Private DNS is decided first on purpose: rules may be loaded and still do nothing,
             // so this must never read as "生效中".
             LocalFilterState.PAUSED_PRIVATE_DNS ->
                 "本機規則已暫停：系統私人 DNS 為指定主機名稱，查詢不會經過本機。"
+
+            LocalFilterState.PAUSED_BY_USER ->
+                "本機過濾已暫時暫停，到期或立即恢復前不會套用本機規則。"
 
             LocalFilterState.NO_RULES -> if (profileUpdateFailed(status)) {
                 "上次更新失敗，目前沒有可用規則。"

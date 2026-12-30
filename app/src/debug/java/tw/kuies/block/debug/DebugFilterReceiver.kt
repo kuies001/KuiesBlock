@@ -13,6 +13,7 @@ import tw.kuies.block.dns.message.DnsResponseOutcome
 import tw.kuies.block.filter.DomainName
 import tw.kuies.block.filter.DomainSet
 import tw.kuies.block.filter.FilterSnapshotHolder
+import tw.kuies.block.filter.FilterSourceRules
 import tw.kuies.block.filter.LocalFilterStats
 import tw.kuies.block.vpn.VpnRoutePlan
 
@@ -42,6 +43,7 @@ class DebugFilterReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
             ACTION_SET_RULES -> setRules(intent.getStringExtra(EXTRA_DOMAINS))
+            ACTION_SET_SOURCE_RULES -> setSourceRules(intent.getStringExtra(EXTRA_SOURCES))
             ACTION_CLEAR_RULES -> clearRules()
             ACTION_PROBE -> {
                 // Off the main thread: a socket wait must never be able to ANR the app.
@@ -70,6 +72,46 @@ class DebugFilterReceiver : BroadcastReceiver() {
         LocalFilterStats.reset()
         FilterSnapshotHolder.repository.publish(subscriptionBlock = DomainSet.of(accepted))
         Log.i(TAG, "seeded ${accepted.size} rule(s); snapshot version=${FilterSnapshotHolder.repository.version}")
+    }
+
+    /**
+     * Debug-only: publishes a snapshot with two or more named lists so the v0.7.2 list-level
+     * attribution/overlap UI and persistence can be exercised deterministically without waiting
+     * for real downloads. Format: `name=domain+domain;name2=domain+domain` (ASCII in shell).
+     */
+    private fun setSourceRules(raw: String?) {
+        val rules = ArrayList<FilterSourceRules>()
+        for (entry in raw?.split(';').orEmpty()) {
+            val parts = entry.split('=', limit = 2)
+            if (parts.size != 2) continue
+            val name = parts[0].trim().take(32)
+            val domains = parts[1].split('+').mapNotNull { DomainName.normalise(it.trim()) }.distinct()
+            if (name.isEmpty() || domains.isEmpty()) continue
+            val id = "debug." + name.lowercase().replace(Regex("[^a-z0-9]+"), "-")
+            rules += FilterSourceRules(
+                id = id,
+                displayName = name,
+                builtIn = true,
+                blocked = DomainSet.of(domains),
+                allowed = DomainSet.EMPTY
+            )
+        }
+        if (rules.isEmpty() || rules.size > 8) {
+            Log.w(TAG, "source seed rejected: ${rules.size} list(s)")
+            return
+        }
+        val union = rules.flatMap { it.blocked.toList() }
+        LocalFilterStats.reset()
+        FilterSnapshotHolder.repository.publish(
+            subscriptionBlock = DomainSet.ofNormalised(union),
+            sources = rules,
+            modeSignature = "custom|debug|debug"
+        )
+        Log.i(
+            TAG,
+            "seeded ${rules.size} source list(s) and ${union.size} union rule(s); " +
+                "snapshot version=${FilterSnapshotHolder.repository.version}"
+        )
     }
 
     private fun clearRules() {
@@ -183,11 +225,13 @@ class DebugFilterReceiver : BroadcastReceiver() {
     companion object {
         const val TAG = "KuiesFilterProbe"
         const val ACTION_SET_RULES = "tw.kuies.block.debug.SET_FILTER_RULES"
+        const val ACTION_SET_SOURCE_RULES = "tw.kuies.block.debug.SET_SOURCE_RULES"
         const val ACTION_CLEAR_RULES = "tw.kuies.block.debug.CLEAR_FILTER_RULES"
         const val ACTION_PROBE = "tw.kuies.block.debug.PROBE_DNS"
         const val ACTION_RESOLVE_SYSTEM = "tw.kuies.block.debug.RESOLVE_SYSTEM"
         const val ACTION_RESET_COUNTER = "tw.kuies.block.debug.RESET_FILTER_COUNTER"
         const val EXTRA_DOMAINS = "domains"
+        const val EXTRA_SOURCES = "sources"
         const val EXTRA_DOMAIN = "domain"
 
         private const val MAX_SEEDED_RULES = 200

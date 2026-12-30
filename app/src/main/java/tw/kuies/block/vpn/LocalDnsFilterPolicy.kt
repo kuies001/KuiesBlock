@@ -8,10 +8,28 @@ import tw.kuies.block.filter.DomainName
 import tw.kuies.block.filter.FilterDecision
 import tw.kuies.block.filter.FilterSnapshot
 
+/** The local-rule outcome for one intercepted query, including what it means for the counters. */
+sealed interface LocalDnsDecision {
+    /** A local block reply is ready; [domain] is the canonical name for aggregate attribution only. */
+    data class Blocked(val reply: ByteArray, val domain: String) : LocalDnsDecision
+
+    /** A local allow rule matched; the query still goes upstream. */
+    data class Allowed(val domain: String) : LocalDnsDecision
+
+    /** No rule matched (or the name is unusable); behaviour is the existing upstream path. */
+    data object NotMatched : LocalDnsDecision
+
+    /** No rules are published; nothing can be decided locally. */
+    data object NoRules : LocalDnsDecision
+
+    /** A block matched but the reply would not fit the UDP budget; the upstream path truncates. */
+    data object CannotReply : LocalDnsDecision
+}
+
 /**
  * Applies the local rules to an intercepted query.
  *
- * Pure and socket-free: it either produces the DNS payload to send back or returns null so the query
+ * Pure and socket-free: it either produces the DNS payload to send back or returns so the query
  * continues to the upstream DoH transport exactly as it did before this feature existed. That
  * split keeps the VPN service's packet handling unchanged and makes the decision fully unit testable.
  *
@@ -29,17 +47,36 @@ object LocalDnsFilterPolicy {
      * returned so the upstream path handles truncation rather than this policy inventing a packet
      * that the client cannot accept.
      */
-    fun blockReply(query: TunnelDnsQuery, snapshot: FilterSnapshot, udpBudget: Int): ByteArray? {
-        if (snapshot.isEmpty) return null
-        val domain = DomainName.normalise(query.domain) ?: return null
-        if (snapshot.decide(domain) != FilterDecision.BLOCK) return null
+    fun blockReply(query: TunnelDnsQuery, snapshot: FilterSnapshot, udpBudget: Int): ByteArray? =
+        when (val outcome = evaluate(query, snapshot, udpBudget)) {
+            is LocalDnsDecision.Blocked -> outcome.reply
+            else -> null
+        }
 
-        val reply = DnsMessageWriter.responseHeaderOnly(
-            queryBytes = query.queryBytes,
-            queryLength = query.queryLength,
-            rcode = DnsRcode.NXDOMAIN,
-            truncated = false
-        )
-        return if (DnsReplyPolicy.fitsInUdp(reply.size, udpBudget)) reply else null
+    /** Full outcome used by the service for honest per-category accounting. */
+    fun evaluate(
+        query: TunnelDnsQuery,
+        snapshot: FilterSnapshot,
+        udpBudget: Int
+    ): LocalDnsDecision {
+        if (snapshot.isEmpty) return LocalDnsDecision.NoRules
+        val domain = DomainName.normalise(query.domain) ?: return LocalDnsDecision.NotMatched
+        return when (snapshot.decide(domain)) {
+            FilterDecision.ALLOW -> LocalDnsDecision.Allowed(domain)
+            FilterDecision.UPSTREAM -> LocalDnsDecision.NotMatched
+            FilterDecision.BLOCK -> {
+                val reply = DnsMessageWriter.responseHeaderOnly(
+                    queryBytes = query.queryBytes,
+                    queryLength = query.queryLength,
+                    rcode = DnsRcode.NXDOMAIN,
+                    truncated = false
+                )
+                if (DnsReplyPolicy.fitsInUdp(reply.size, udpBudget)) {
+                    LocalDnsDecision.Blocked(reply, domain)
+                } else {
+                    LocalDnsDecision.CannotReply
+                }
+            }
+        }
     }
 }

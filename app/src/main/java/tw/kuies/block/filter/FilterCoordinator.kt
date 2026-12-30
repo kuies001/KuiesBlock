@@ -720,7 +720,13 @@ class FilterCoordinator(
             return FilterCoordinator(
                 store = FilterSettingsStore(appContext),
                 updater = updater,
-                assembler = FilterAssembler(FilterSnapshotHolder.repository, contentStore),
+                assembler = FilterAssembler(
+                    repository = FilterSnapshotHolder.repository,
+                    contentStore = contentStore,
+                    onPublished = { snapshot ->
+                        tw.kuies.block.data.RuleHitStatsRepository.onSnapshotPublished(snapshot)
+                    }
+                ),
                 contentStore = contentStore,
                 dispatcher = applyDispatcher,
                 downloadDispatcher = downloadDispatcher,

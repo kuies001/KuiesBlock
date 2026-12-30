@@ -45,7 +45,8 @@ fun InterceptionStrengthScreen(
     onSelectMode: (FilterMode) -> Unit,
     onSetSourceSelected: (FilterSource, Boolean) -> Unit,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    pausedByUser: Boolean = false
 ) {
     Column(
         modifier = modifier
@@ -91,7 +92,8 @@ fun InterceptionStrengthScreen(
                                 status = status,
                                 privateDnsMode = privateDnsMode,
                                 protectionState = protectionState,
-                                isServiceRunning = isServiceRunning
+                                isServiceRunning = isServiceRunning,
+                                pausedByUser = pausedByUser
                             )
                         },
                         style = MaterialTheme.typography.bodySmall,

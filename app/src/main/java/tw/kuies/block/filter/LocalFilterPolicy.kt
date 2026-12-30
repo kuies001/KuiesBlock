@@ -11,7 +11,10 @@ enum class LocalFilterState {
     PAUSED_PRIVATE_DNS,
 
     /** Rules are configured but nothing usable is stored yet — the first update has not succeeded. */
-    NO_RULES
+    NO_RULES,
+
+    /** The user temporarily paused local filtering (bounded, monotonic-clock deadline). */
+    PAUSED_BY_USER
 }
 
 /**
@@ -28,9 +31,17 @@ enum class LocalFilterState {
  */
 object LocalFilterPolicy {
 
-    fun state(privateDnsMode: PrivateDnsMode, usableRuleCount: Int): LocalFilterState = when {
+    fun state(privateDnsMode: PrivateDnsMode, usableRuleCount: Int): LocalFilterState =
+        state(privateDnsMode, usableRuleCount, pausedByUser = false)
+
+    fun state(
+        privateDnsMode: PrivateDnsMode,
+        usableRuleCount: Int,
+        pausedByUser: Boolean
+    ): LocalFilterState = when {
         privateDnsMode == PrivateDnsMode.HOSTNAME -> LocalFilterState.PAUSED_PRIVATE_DNS
         usableRuleCount <= 0 -> LocalFilterState.NO_RULES
+        pausedByUser -> LocalFilterState.PAUSED_BY_USER
         else -> LocalFilterState.ACTIVE
     }
 }

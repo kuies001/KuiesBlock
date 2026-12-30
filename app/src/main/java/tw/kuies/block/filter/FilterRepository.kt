@@ -30,14 +30,18 @@ class FilterRepository {
         manualAllow: Collection<ManualRule> = emptyList(),
         manualBlock: Collection<ManualRule> = emptyList(),
         subscriptionBlock: DomainSet = DomainSet.EMPTY,
-        subscriptionAllow: DomainSet = DomainSet.EMPTY
+        subscriptionAllow: DomainSet = DomainSet.EMPTY,
+        sources: List<FilterSourceRules> = emptyList(),
+        modeSignature: String = ""
     ): FilterSnapshot {
         val next = FilterSnapshot.build(
             manualAllow = manualAllow,
             manualBlock = manualBlock,
             subscriptionBlock = subscriptionBlock,
             subscriptionAllow = subscriptionAllow,
-            version = published.incrementAndGet()
+            version = published.incrementAndGet(),
+            sources = sources,
+            modeSignature = modeSignature
         )
         current = next
         return next
