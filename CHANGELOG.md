@@ -2,6 +2,30 @@
 
 本專案遵循語意化版本。以下記錄各版本的實際變更。
 
+## v0.7.1
+
+**主題：私人 DNS 在 Wi-Fi／行動網路切換時的穩定性**
+
+### 修正
+
+- 合併並去抖動（80 ms）NetworkCallback 事件；同一時間只保留一個底層網路 callback，重疊的可用性、能力與連線屬性通知不再各自觸發一次重建。
+- 新增底層網路的短暫穩定判斷（500 ms）與驗證門檻：未通過 Android 驗證（未 VALIDATED）的新網路不得取代仍可用的目前網路；目前網路失去能力或遺失時則立即切換，不等待穩定窗。
+- 修正網路遺失或失去 INTERNET／NOT_VPN 能力後，已套用狀態與候選清單殘留舊資料的問題；同一個網路重新出現時會重新宣告，不再被誤判為「沒有變化」。
+- 重新安排 `setUnderlyingNetworks` 與 DoH transport 切換順序：先建立新 transport，保留仍可用網路的舊 transport 直到新路徑以真實 DoH round trip 驗證成功；驗證失敗且舊網路仍可用時回復舊網路與舊 transport；舊網路已失效時立即停用舊 transport，不繼續使用失效網路。
+- 所有非同步 DNS 驗證、備援探測與恢復探測都帶上 transport generation；已被替換的 transport 的過期結果不會再讓新路徑誤判失敗或 fail-open。
+- 網路切換後有 4 秒有界寬限期，暫時的交換失敗不計入上游失敗門檻；期限過後仍依既有主要／備援／fail-open 與恢復機制運作，真正斷線不會被隱藏。
+- 保留 DNS-only VPN、strict 私人 DNS 的 E2 共存宣告、不修改使用者私人 DNS 設定、不降低 TLS 驗證、不變更 UI 與 v0.7.0 的 B 風格介面。
+- `versionName` → `0.7.1`，`versionCode` → `20`。
+
+### 驗證（v0.7.1）
+
+- `:app:testDebugUnitTest` PASS：724 個測試、723 通過、0 失敗、1 略過（新增 26 個網路切換、穩定窗、transport 驗證／回滾、過期 generation 與故障寬限期測試）。
+- Android 16／API 36 emulator（非三星實機）：strict 私人 DNS 8 輪 Wi-Fi↔行動網路快速切換，系統私人 DNS 錯誤通知 0 次、VPN `PrivateDnsBroken` 0 次、DNS 探測失敗 1/48（基線 v0.7.0 為 7/42）、完成 8 次新 transport 驗證；關閉與自動模式各 8 輪亦完成；鎖屏 30 秒後切換 4 輪無通知（螢幕關閉期間模擬器 Wi-Fi 未完成驗證，VPN 維持行動網路）。
+- 模擬真正斷線：關閉 Wi-Fi 與行動網路後 0.97 秒內 fail-open、隧道關閉且 UI 誠實顯示失敗；恢復網路後重試成功。
+- 模擬主要 DoH 不可達（僅封鎖主要端點）：新 transport 驗證失敗後回復原網路，主要連續失敗後切換至備援 DoH，解除封鎖後 30 秒恢復探測切回主要 DNS。
+- strict 私人 DNS 下本機規則不生效的正確解釋與實測：直接送入隧道的查詢被本機規則回 NXDOMAIN，但系統解析器經系統私人 DNS 仍成功解析（`locallyBlocked` 未增加）；UI 維持誠實標示不冒充攔截。
+- 三星 Android 16 真機的系統「無法連線到私人 DNS」字串與 5G 實體切換未在本次環境重現，列為未驗證；詳細證據與限制見 `docs/v0.7.1-network-switch-verification.md`。
+
 ## v0.7.0
 
 **主題：B 深色科技介面改版**
