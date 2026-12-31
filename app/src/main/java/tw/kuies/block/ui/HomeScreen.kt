@@ -40,10 +40,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.LifecycleOwner
 import tw.kuies.block.R
 import tw.kuies.block.core.ProtectionError
 import tw.kuies.block.core.ProtectionState
-import tw.kuies.block.data.DnsHealthSummary
 import tw.kuies.block.dns.DnsFallbackStatus
 import tw.kuies.block.filter.FilterPauseState
 import tw.kuies.block.ui.theme.kuies
@@ -70,12 +70,11 @@ fun HomeScreen(
     onToggleProtection: () -> Unit,
     onOpenAppProtection: () -> Unit,
     onOpenSettings: () -> Unit,
-    dnsHealthSummary: DnsHealthSummary = DnsHealthSummary.empty(0L),
+    lifecycleOwner: LifecycleOwner,
     filterPauseState: FilterPauseState = FilterPauseState.Off,
-    canPauseLocalFilter: Boolean = false,
+    pauseUnavailableReason: FilterPauseUnavailableReason = FilterPauseUnavailableReason.NONE,
     onPauseLocalFilter: () -> Unit = {},
     onResumeLocalFilter: () -> Unit = {},
-    onOpenDnsHealth: () -> Unit = {},
     modifier: Modifier = Modifier,
     dnsResolvedOutsideTunnel: Boolean = false
 ) {
@@ -94,12 +93,13 @@ fun HomeScreen(
             error = protectionError,
             isServiceRunning = isServiceRunning,
             dnsResolvedOutsideTunnel = dnsResolvedOutsideTunnel,
+            lifecycleOwner = lifecycleOwner,
             onToggleProtection = onToggleProtection
         )
 
         FilterPauseCard(
             state = filterPauseState,
-            canPause = canPauseLocalFilter,
+            unavailableReason = pauseUnavailableReason,
             onPause = onPauseLocalFilter,
             onResume = onResumeLocalFilter
         )
@@ -118,8 +118,6 @@ fun HomeScreen(
             isServiceRunning = isServiceRunning,
             onSetEnabled = onSetDnsFallbackEnabled
         )
-
-        DnsHealthSummaryCard(summary = dnsHealthSummary, onOpen = onOpenDnsHealth)
 
         BenefitsCard()
     }
@@ -158,7 +156,7 @@ private fun HomeHeader(onOpenSettings: () -> Unit) {
     }
 }
 
-/** Static glow, ring and dark-green wave backdrop behind the shield. No animation. */
+/** Static glow and dark-green wave backdrop behind the shield. */
 @Composable
 private fun HeroBackdrop(modifier: Modifier = Modifier) {
     val ext = MaterialTheme.kuies
@@ -205,6 +203,7 @@ private fun ProtectionCard(
     error: ProtectionError?,
     isServiceRunning: Boolean,
     dnsResolvedOutsideTunnel: Boolean,
+    lifecycleOwner: LifecycleOwner,
     onToggleProtection: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
@@ -271,58 +270,14 @@ private fun ProtectionCard(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Box(
-                modifier = Modifier.size(176.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val center = Offset(size.width / 2f, size.height / 2f)
-                    val minSide = size.minDimension
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(ext.shieldGlow, Color.Transparent),
-                            center = center,
-                            radius = minSide * 0.55f
-                        ),
-                        radius = minSide * 0.55f,
-                        center = center
-                    )
-                    drawCircle(
-                        color = ext.shieldRing,
-                        radius = minSide * 0.47f,
-                        center = center,
-                        style = Stroke(width = 1.dp.toPx())
-                    )
-                    drawCircle(
-                        color = accent.copy(alpha = 0.5f),
-                        radius = minSide * 0.39f,
-                        center = center,
-                        style = Stroke(width = 1.5.dp.toPx())
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(118.dp)
-                        .clip(CircleShape)
-                        .background(containerColor)
-                        .border(1.5.dp, accent, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (state == ProtectionState.STARTING) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(104.dp),
-                            color = accent,
-                            strokeWidth = 2.5.dp
-                        )
-                    }
-                    Icon(
-                        painter = painterResource(iconRes),
-                        contentDescription = null,
-                        tint = accent,
-                        modifier = Modifier.size(70.dp)
-                    )
-                }
-            }
+            ShieldMedallion(
+                state = state,
+                isServiceRunning = isServiceRunning,
+                iconRes = iconRes,
+                accent = accent,
+                containerColor = containerColor,
+                lifecycleOwner = lifecycleOwner
+            )
             Text(
                 text = ProtectionPresentation.title(state, isServiceRunning),
                 style = MaterialTheme.typography.headlineMedium,
@@ -390,16 +345,25 @@ private fun ErrorExplanation(error: ProtectionError?) {
     }
 }
 
-/** Tappable row into the per-app protection page; the switches live there, not here. */
+/** Key entry highlighted with the theme's cool teal tint; the whole row is the tap target. */
 @Composable
 private fun AppProtectionEntry(onOpen: () -> Unit) {
-    KuiesCard(onClick = onOpen) {
+    val ext = MaterialTheme.kuies
+    KuiesCard(
+        onClick = onOpen,
+        containerColor = ext.appEntryContainer,
+        borderColor = ext.appEntryBorder
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            KuiesIconTile(iconRes = R.drawable.ic_apps)
+            KuiesIconTile(
+                iconRes = R.drawable.ic_apps,
+                tint = ext.appEntryIconTint,
+                background = ext.appEntryIconTile
+            )
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -418,7 +382,7 @@ private fun AppProtectionEntry(onOpen: () -> Unit) {
             Icon(
                 painter = painterResource(R.drawable.ic_chevron_right),
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = ext.appEntryChevron,
                 modifier = Modifier.size(20.dp)
             )
         }
@@ -553,18 +517,22 @@ private fun DnsFallbackCard(
 }
 
 /**
- * Bounded quick-unblock: pauses only KuiesBlock's local rules for a visible countdown, with an
- * immediate resume. The VPN, the encrypted upstream and upstream resolver filtering are not
- * controlled here and the copy says so.
+ * Bounded quick-unblock: one short purpose line, one action and a single short scope line.
+ *
+ * The same visible control stays on screen when the pause cannot act (strict system resolver, no
+ * stored rules, protection off) and is disabled with its reason underneath, rather than vanishing
+ * or pretending to work. It only ever pauses KuiesBlock's local rules; the VPN, the encrypted
+ * upstream and upstream filtering are untouched.
  */
 @Composable
 private fun FilterPauseCard(
     state: FilterPauseState,
-    canPause: Boolean,
+    unavailableReason: FilterPauseUnavailableReason,
     onPause: () -> Unit,
     onResume: () -> Unit
 ) {
     val paused = state is FilterPauseState.Paused
+    val canPause = FilterPausePresentation.canPause(unavailableReason)
     KuiesCard(highlighted = paused) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -572,137 +540,75 @@ private fun FilterPauseCard(
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             KuiesIconTile(iconRes = if (paused) R.drawable.ic_pause else R.drawable.ic_shield)
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(
-                        if (paused) R.string.filter_pause_paused_title else R.string.filter_pause_title
-                    ),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = FilterPausePresentation.statusLine(state, canPause),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (paused) {
-                        MaterialTheme.colorScheme.secondary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    }
-                )
-            }
+            Text(
+                text = stringResource(R.string.filter_pause_title),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f)
+            )
         }
+        Text(
+            text = if (paused) {
+                stringResource(
+                    R.string.filter_pause_paused_body,
+                    FilterPausePresentation.remainingText(
+                        (state as FilterPauseState.Paused).remainingMillis
+                    )
+                )
+            } else {
+                stringResource(R.string.filter_pause_body)
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = if (paused) {
+                MaterialTheme.colorScheme.secondary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.fillMaxWidth()
+        )
         if (paused) {
-            Text(
-                text = FilterPausePresentation.remainingLine(state),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.secondary
-            )
-            Text(
-                text = stringResource(R.string.filter_pause_scope_title),
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                text = FilterPausePresentation.pausedScopeNote(),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
             Button(
                 onClick = onResume,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp)
             ) {
-                Text(FilterPausePresentation.resumeActionLabel())
+                Text(stringResource(R.string.filter_pause_resume))
             }
         } else {
-            Text(
-                text = FilterPausePresentation.idleBody(),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (canPause) {
-                OutlinedButton(
-                    onClick = onPause,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Text(FilterPausePresentation.pauseActionLabel())
-                }
-                Text(
-                    text = stringResource(R.string.filter_pause_idle_scope_title),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface
+            OutlinedButton(
+                onClick = onPause,
+                enabled = canPause,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Text(
-                    text = FilterPausePresentation.idleScopeNote(),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            } else {
-                Text(
-                    text = FilterPausePresentation.unavailableNote(),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
-}
-
-/** Home-level health summary; the full 24-hour detail and self-diagnostic live on their own page. */
-@Composable
-private fun DnsHealthSummaryCard(summary: DnsHealthSummary, onOpen: () -> Unit) {
-    KuiesCard(onClick = onOpen) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            KuiesIconTile(iconRes = R.drawable.ic_dns)
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Text(
-                    text = stringResource(R.string.dns_health_summary_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                if (!summary.hasData) {
-                    Text(
-                        text = stringResource(R.string.dns_health_summary_empty),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    Text(
-                        text = stringResource(
-                            R.string.dns_health_summary_rate,
-                            DnsHealthPresentation.successRateText(summary)
-                        ) + " · " + stringResource(
-                            R.string.dns_health_summary_latency,
-                            DnsHealthPresentation.latencyText(summary)
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = stringResource(
-                            R.string.dns_health_summary_switches,
-                            DnsHealthPresentation.fallbackSwitchText(summary)
-                        ) + " · " + stringResource(R.string.dns_health_subtitle),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                Text(stringResource(R.string.filter_pause_action))
             }
-            Icon(
-                painter = painterResource(R.drawable.ic_chevron_right),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp)
-            )
+            if (!canPause) {
+                Text(
+                    text = stringResource(
+                        when (unavailableReason) {
+                            FilterPauseUnavailableReason.PROTECTION_INACTIVE ->
+                                R.string.filter_pause_unavailable_inactive
+                            FilterPauseUnavailableReason.PRIVATE_DNS_STRICT ->
+                                R.string.filter_pause_unavailable_strict
+                            FilterPauseUnavailableReason.NO_RULES ->
+                                R.string.filter_pause_unavailable_no_rules
+                            FilterPauseUnavailableReason.NONE -> R.string.filter_pause_unavailable_no_rules
+                        }
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
+        Text(
+            text = stringResource(R.string.filter_pause_scope_short),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 

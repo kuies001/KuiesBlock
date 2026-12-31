@@ -45,6 +45,7 @@ import tw.kuies.block.data.ProtectionIntentStore
 import tw.kuies.block.data.RuleHitStatsRepository
 import tw.kuies.block.data.ThemeMode
 import tw.kuies.block.dns.DnsConfigStore
+import tw.kuies.block.dns.PrivateDnsMode
 import tw.kuies.block.dns.PrivateDnsSettings
 import tw.kuies.block.dns.SelfDiagnosticRunner
 import tw.kuies.block.filter.FilterAutoUpdateSettings
@@ -909,9 +910,24 @@ fun KuiesBlockApp(
     }
     val pausedByUser = filterPauseState is FilterPauseState.Paused
     val localFilterState = LocalFilterPolicy.state(privateDnsMode, currentRuleCount, pausedByUser)
-    val canPauseLocalFilter = ProtectionStateRules.isInterceptionActive(protectionState) &&
-        LocalFilterPolicy.state(privateDnsMode, currentRuleCount, pausedByUser = false) ==
-        LocalFilterState.ACTIVE
+    val dnsResolvedOutsideTunnel =
+        ProtectionStatusHolder.dnsPath == tw.kuies.block.core.DnsPath.SYSTEM_PRIVATE_DNS
+    // The live status report can already prove that Android itself owns DNS resolution before the
+    // next resume re-reads the system setting; never offer a pause that cannot take effect.
+    val effectivePrivateDnsMode = if (dnsResolvedOutsideTunnel) {
+        PrivateDnsMode.HOSTNAME
+    } else {
+        privateDnsMode
+    }
+    val pauseUnavailableReason = if (pausedByUser) {
+        FilterPauseUnavailableReason.NONE
+    } else {
+        FilterPausePresentation.unavailableReason(
+            protectionActive = ProtectionStateRules.isInterceptionActive(protectionState),
+            privateDnsMode = effectivePrivateDnsMode,
+            usableRuleCount = currentRuleCount
+        )
+    }
 
     // A finished diagnostic describes the configuration at that moment. If the Private DNS mode,
     // pause, rule count or backup setting changes afterwards, drop the old report so the page can
@@ -1006,14 +1022,12 @@ fun KuiesBlockApp(
                 navigateTo(BlockDestination.APP_PROTECTION)
             },
             onOpenSettings = { navigateTo(BlockDestination.SETTINGS) },
-            dnsHealthSummary = dnsHealthSummary,
+            lifecycleOwner = lifecycleOwner,
             filterPauseState = filterPauseState,
-            canPauseLocalFilter = canPauseLocalFilter,
+            pauseUnavailableReason = pauseUnavailableReason,
             onPauseLocalFilter = { pauseLocalFilter() },
             onResumeLocalFilter = { resumeLocalFilter() },
-            onOpenDnsHealth = { navigateTo(BlockDestination.DNS_HEALTH) },
-            dnsResolvedOutsideTunnel =
-                ProtectionStatusHolder.dnsPath == tw.kuies.block.core.DnsPath.SYSTEM_PRIVATE_DNS,
+            dnsResolvedOutsideTunnel = dnsResolvedOutsideTunnel,
             modifier = modifier
         )
 
@@ -1060,6 +1074,7 @@ fun KuiesBlockApp(
             onOpenInterceptionStrength = { navigateTo(BlockDestination.INTERCEPTION_STRENGTH) },
             onOpenDnsHealth = { navigateTo(BlockDestination.DNS_HEALTH) },
             onOpenRuleStats = { navigateTo(BlockDestination.RULE_STATS) },
+            dnsHealthSummary = dnsHealthSummary,
             filterPausedByUser = pausedByUser,
             onBack = { goBack() },
             modifier = modifier

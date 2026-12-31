@@ -179,6 +179,56 @@ class HomeScreenSurfaceTest {
         )
     }
 
+    /**
+     * v0.7.4: the DNS health summary moved into settings; the home screen must not draw its old card
+     * or keep an entry callback for it. The pause card keeps the same visible button in every state
+     * and disables it with a short reason instead of hiding it.
+     */
+    @Test
+    fun theHomeScreenNoLongerCarriesTheDnsHealthSummaryButKeepsADisabledPauseControl() {
+        val source = homeScreenSource()
+        val forbidden = listOf(
+            "DnsHealthSummaryCard",
+            "dns_health_summary",
+            "onOpenDnsHealth"
+        )
+        forbidden.forEach { token ->
+            assertFalse("HomeScreen.kt must not carry $token", source.contains(token))
+        }
+        val required = listOf(
+            "filter_pause_body",
+            "filter_pause_action",
+            "filter_pause_scope_short",
+            "filter_pause_unavailable_strict",
+            "filter_pause_unavailable_no_rules",
+            "filter_pause_unavailable_inactive",
+            "enabled = canPause",
+            "filter_pause_resume"
+        )
+        required.forEach { token ->
+            assertTrue("HomeScreen.kt should render $token", source.contains(token))
+        }
+    }
+
+    /** The per-app entry is tinted with its own theme tokens while staying a full clickable card. */
+    @Test
+    fun thePerAppEntryUsesItsOwnHighlightTokensAndStaysClickable() {
+        val source = homeScreenSource()
+        val entry = source.substringAfter("private fun AppProtectionEntry")
+            .substringBefore("private fun BatteryExemptionCard")
+        val required = listOf(
+            "onClick = onOpen",
+            "ext.appEntryContainer",
+            "ext.appEntryBorder",
+            "ext.appEntryIconTile",
+            "ext.appEntryIconTint",
+            "ext.appEntryChevron"
+        )
+        required.forEach { token ->
+            assertTrue("AppProtectionEntry should use $token", entry.contains(token))
+        }
+    }
+
     /** Resolves the file through the module directory the test task runs in. */
     private fun homeScreenSource(): String {
         val relative = "src/main/java/tw/kuies/block/ui/HomeScreen.kt"

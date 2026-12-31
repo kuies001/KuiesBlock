@@ -28,8 +28,8 @@ android {
         applicationId = "tw.kuies.block"
         minSdk = 28
         targetSdk = 37
-        versionCode = 22
-        versionName = "0.7.3"
+        versionCode = 23
+        versionName = "0.7.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

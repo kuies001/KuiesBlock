@@ -23,6 +23,7 @@ import tw.kuies.block.filter.RuleHitSourceCount
 import tw.kuies.block.filter.RuleHitStatsData
 import tw.kuies.block.ui.DnsHealthPresentation
 import tw.kuies.block.ui.FilterPausePresentation
+import tw.kuies.block.ui.FilterPauseUnavailableReason
 import tw.kuies.block.ui.RuleStatsPresentation
 import tw.kuies.block.ui.SelfDiagnosticPresentation
 
@@ -129,20 +130,53 @@ class V072PresentationTest {
         assertEquals("0:01", FilterPausePresentation.remainingText(1L))
         assertEquals("0:00", FilterPausePresentation.remainingText(0L))
         assertTrue(FilterPausePresentation.idleBody().contains("5 分鐘"))
-        assertTrue(FilterPausePresentation.idleBody().contains("到期會自動恢復"))
+        assertTrue(FilterPausePresentation.idleBody().contains("自動恢復"))
+        assertFalse(FilterPausePresentation.idleBody().contains("所有規則"))
         val scope = FilterPausePresentation.pausedScopeNote()
-        assertTrue(scope.contains("只有 KuiesBlock 的本機過濾規則"))
-        assertTrue(scope.contains("VPN 仍運作"))
-        assertTrue(scope.contains("AdGuard Home"))
-        assertTrue(scope.contains("系統私人 DNS"))
-        assertTrue(scope.contains("strict"))
-        assertTrue(scope.contains("不受此控制"))
-        assertFalse(scope.contains("保證"))
+        assertEquals("僅本機規則；上游過濾不受影響。", scope)
+        assertEquals(scope, FilterPausePresentation.idleScopeNote())
         val paused = FilterPauseState.Paused(59_000L)
         assertTrue(FilterPausePresentation.statusLine(paused, canPause = true).contains("0:59"))
         assertTrue(FilterPausePresentation.statusLine(FilterPauseState.Off, canPause = false)
             .contains("未生效"))
-        assertTrue(FilterPausePresentation.unavailableNote().contains("沒有生效中的本機規則"))
+        assertEquals("目前無本機規則可暫停", FilterPausePresentation.unavailableNote())
+        assertEquals("請先啟用防護", FilterPausePresentation.unavailableReasonText(
+            FilterPauseUnavailableReason.PROTECTION_INACTIVE
+        ))
+        assertEquals("私人 DNS 接管，無法暫停本機過濾", FilterPausePresentation.unavailableReasonText(
+            FilterPauseUnavailableReason.PRIVATE_DNS_STRICT
+        ))
+        assertEquals("目前無本機規則可暫停", FilterPausePresentation.unavailableReasonText(
+            FilterPauseUnavailableReason.NO_RULES
+        ))
+    }
+
+    @Test
+    fun pauseAvailabilityDistinguishesStrictNoRulesAndStoppedService() {
+        assertEquals(
+            FilterPauseUnavailableReason.NONE,
+            FilterPausePresentation.unavailableReason(true, PrivateDnsMode.OFF, 10)
+        )
+        assertEquals(
+            FilterPauseUnavailableReason.NONE,
+            FilterPausePresentation.unavailableReason(true, PrivateDnsMode.OPPORTUNISTIC, 10)
+        )
+        assertEquals(
+            FilterPauseUnavailableReason.PRIVATE_DNS_STRICT,
+            FilterPausePresentation.unavailableReason(true, PrivateDnsMode.HOSTNAME, 10)
+        )
+        assertEquals(
+            FilterPauseUnavailableReason.NO_RULES,
+            FilterPausePresentation.unavailableReason(true, PrivateDnsMode.OFF, 0)
+        )
+        assertEquals(
+            FilterPauseUnavailableReason.PROTECTION_INACTIVE,
+            FilterPausePresentation.unavailableReason(false, PrivateDnsMode.HOSTNAME, 0)
+        )
+        assertTrue(FilterPausePresentation.canPause(FilterPauseUnavailableReason.NONE))
+        assertFalse(FilterPausePresentation.canPause(FilterPauseUnavailableReason.PROTECTION_INACTIVE))
+        assertFalse(FilterPausePresentation.canPause(FilterPauseUnavailableReason.PRIVATE_DNS_STRICT))
+        assertFalse(FilterPausePresentation.canPause(FilterPauseUnavailableReason.NO_RULES))
     }
 
     @Test

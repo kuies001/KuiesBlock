@@ -43,16 +43,18 @@ fun KuiesCard(
     modifier: Modifier = Modifier,
     highlighted: Boolean = false,
     onClick: (() -> Unit)? = null,
+    containerColor: Color? = null,
+    borderColor: Color? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val ext = MaterialTheme.kuies
     val shape = RoundedCornerShape(18.dp)
     val colors = CardDefaults.cardColors(
-        containerColor = if (highlighted) ext.cardHighlight else ext.card
+        containerColor = containerColor ?: if (highlighted) ext.cardHighlight else ext.card
     )
     val border = BorderStroke(
-        width = if (highlighted) 1.5.dp else 1.dp,
-        color = if (highlighted) ext.cardHighlightBorder else ext.cardBorder
+        width = if (highlighted || containerColor != null) 1.5.dp else 1.dp,
+        color = borderColor ?: if (highlighted) ext.cardHighlightBorder else ext.cardBorder
     )
     val body: @Composable ColumnScope.() -> Unit = {
         Column(
