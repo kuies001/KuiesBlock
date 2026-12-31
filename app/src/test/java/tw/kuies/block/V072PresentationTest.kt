@@ -136,6 +136,7 @@ class V072PresentationTest {
         assertEquals("僅本機規則；上游過濾不受影響。", scope)
         assertEquals(scope, FilterPausePresentation.idleScopeNote())
         val paused = FilterPauseState.Paused(59_000L)
+        assertTrue(FilterPausePresentation.pauseActionLabel().contains("5 分鐘"))
         assertTrue(FilterPausePresentation.statusLine(paused, canPause = true).contains("0:59"))
         assertTrue(FilterPausePresentation.statusLine(FilterPauseState.Off, canPause = false)
             .contains("未生效"))

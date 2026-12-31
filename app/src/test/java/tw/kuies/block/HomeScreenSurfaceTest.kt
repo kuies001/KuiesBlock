@@ -180,12 +180,11 @@ class HomeScreenSurfaceTest {
     }
 
     /**
-     * v0.7.4: the DNS health summary moved into settings; the home screen must not draw its old card
-     * or keep an entry callback for it. The pause card keeps the same visible button in every state
-     * and disables it with a short reason instead of hiding it.
+     * v0.7.4 moved the DNS health summary into settings; v0.7.5 keeps the quick-unblock row to
+     * icon, title and chevron only. All copy and every button live in the dialog that opens on tap.
      */
     @Test
-    fun theHomeScreenNoLongerCarriesTheDnsHealthSummaryButKeepsADisabledPauseControl() {
+    fun theHomeScreenNoLongerCarriesTheDnsHealthSummaryAndKeepsQuickUnblockToARow() {
         val source = homeScreenSource()
         val forbidden = listOf(
             "DnsHealthSummaryCard",
@@ -195,19 +194,57 @@ class HomeScreenSurfaceTest {
         forbidden.forEach { token ->
             assertFalse("HomeScreen.kt must not carry $token", source.contains(token))
         }
-        val required = listOf(
+        val row = source.substringAfter("private fun FilterPauseRow")
+            .substringBefore("private fun FilterPauseDialog")
+        val rowRequired = listOf(
+            "filter_pause_title",
+            "ic_chevron_right",
+            "showDialog = true",
+            "onClick = { showDialog = true }"
+        )
+        rowRequired.forEach { token ->
+            assertTrue("the compact pause row should render $token", row.contains(token))
+        }
+        val rowForbidden = listOf(
             "filter_pause_body",
             "filter_pause_action",
+            "filter_pause_scope_short",
+            "filter_pause_resume",
+            "OutlinedButton",
+            "Button("
+        )
+        rowForbidden.forEach { token ->
+            assertFalse("the idle pause row must not render $token", row.contains(token))
+        }
+        val dialog = source.substringAfter("private fun FilterPauseDialog")
+        val dialogRequired = listOf(
+            "filter_pause_action",
+            "filter_pause_resume",
             "filter_pause_scope_short",
             "filter_pause_unavailable_strict",
             "filter_pause_unavailable_no_rules",
             "filter_pause_unavailable_inactive",
+            "filter_pause_paused_body",
             "enabled = canPause",
-            "filter_pause_resume"
+            "AlertDialog("
         )
-        required.forEach { token ->
-            assertTrue("HomeScreen.kt should render $token", source.contains(token))
+        dialogRequired.forEach { token ->
+            assertTrue("the pause dialog should render $token", dialog.contains(token))
         }
+    }
+
+    /** v0.7.5: the per-app protection entry sits directly after the hero, before quick unblock. */
+    @Test
+    fun thePerAppEntrySitsAboveTheCompactPauseRow() {
+        val source = homeScreenSource()
+        val perApp = source.indexOf("AppProtectionEntry(onOpen")
+        val pause = source.indexOf("FilterPauseRow(")
+        val battery = source.indexOf("BatteryExemptionCard(")
+        val dns = source.indexOf("DnsFallbackCard(")
+        assertTrue("the home screen must offer the per-app entry first", perApp >= 0)
+        assertTrue("the pause row must follow the per-app entry", pause > perApp)
+        assertTrue("the battery card must follow the pause row", battery > pause)
+        assertTrue("the DNS backup card must follow the battery card", dns > battery)
     }
 
     /** The per-app entry is tinted with its own theme tokens while staying a full clickable card. */

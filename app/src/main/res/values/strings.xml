@@ -203,13 +203,15 @@
     <string name="self_diagnostic_checking">檢查中</string>
     <string name="self_diagnostic_checked_at">檢查時間：%1$s</string>
 
-    <!-- v0.7.4：誤擋快速排除精簡為一個目的、一個動作與短原因。 -->
+    <!-- v0.7.4：誤擋快速排除精簡；v0.7.5 首頁僅一列，動作收進點開後的小對話框。 -->
     <string name="filter_pause_title">誤擋快速排除</string>
-    <string name="filter_pause_body">試試暫停本機過濾；5 分鐘後自動恢復。</string>
     <string name="filter_pause_action">暫停本機過濾 5 分鐘</string>
     <string name="filter_pause_resume">立即恢復</string>
     <string name="filter_pause_paused_body">已暫停 · 剩餘 %1$s，到期自動恢復</string>
-    <string name="filter_pause_scope_short">僅本機規則；上游過濾不受影響</string>
+    <string name="filter_pause_scope_short">僅本機規則</string>
+    <string name="filter_pause_paused_short">已暫停 %1$s</string>
+    <string name="filter_pause_cancel">取消</string>
+    <string name="filter_pause_close">關閉</string>
     <string name="filter_pause_unavailable_strict">私人 DNS 接管，無法暫停本機過濾</string>
     <string name="filter_pause_unavailable_no_rules">目前無本機規則可暫停</string>
     <string name="filter_pause_unavailable_inactive">請先啟用防護</string>
