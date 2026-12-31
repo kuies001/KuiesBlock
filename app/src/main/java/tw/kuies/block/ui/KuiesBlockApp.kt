@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
@@ -90,15 +91,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private enum class BlockDestination {
-    HOME,
-    SETTINGS,
-    INTERCEPTION_STRENGTH,
-    APP_PROTECTION,
-    DNS_HEALTH,
-    RULE_STATS
-}
-
 /** How long 過濾規則已更新 stays on screen after the coordinator really finished. */
 private const val FILTER_SUCCESS_NOTICE_MILLIS = 2_000L
 
@@ -132,13 +124,30 @@ fun KuiesBlockApp(
     var diagnosticState by remember { mutableStateOf<SelfDiagnosticUiState>(SelfDiagnosticUiState.Idle) }
     var diagnosticRunner by remember { mutableStateOf<SelfDiagnosticRunner?>(null) }
 
-    var destination by remember { mutableStateOf(BlockDestination.HOME) }
+    // One stack is the single source of truth for both toolbar back and system back. The current
+    // page is always its last entry; Home is the root, so pushing the same destination again never
+    // duplicates it and popping never loops.
+    var backStack by rememberSaveable(stateSaver = BlockStackSaver) {
+        mutableStateOf(listOf(BlockDestination.HOME))
+    }
+    val destination = backStack.last()
 
-    // The per-app page is reachable from home and from no other screen now, but keeping the return
-    // destination explicit means a later entry point cannot strand the back arrow on the wrong page.
-    var appProtectionReturnTo by remember { mutableStateOf(BlockDestination.HOME) }
-    var healthReturnTo by remember { mutableStateOf(BlockDestination.HOME) }
-    var ruleStatsReturnTo by remember { mutableStateOf(BlockDestination.DNS_HEALTH) }
+    fun navigateTo(target: BlockDestination) {
+        backStack = backStack.navigateTo(target)
+    }
+
+    fun goBack() {
+        // Leaving the diagnostic page while a run is active cancels the run through its existing
+        // cancellation path (closes transports, no partial result, no background job left behind).
+        if (destination == BlockDestination.DNS_HEALTH &&
+            diagnosticState == SelfDiagnosticUiState.Running
+        ) {
+            diagnosticRunner?.cancel()
+            diagnosticRunner = null
+            diagnosticState = SelfDiagnosticUiState.Idle
+        }
+        backStack = backStack.navigateBack()
+    }
 
     // The first-run decision is made once, from what is already stored, and before this session
     // writes anything of its own: `syncEnvironment()` records the platform's authorization answer on
@@ -904,6 +913,16 @@ fun KuiesBlockApp(
         LocalFilterPolicy.state(privateDnsMode, currentRuleCount, pausedByUser = false) ==
         LocalFilterState.ACTIVE
 
+    // A finished diagnostic describes the configuration at that moment. If the Private DNS mode,
+    // pause, rule count or backup setting changes afterwards, drop the old report so the page can
+    // never show a stale green result for a state that changed. The protection state is rendered
+    // live by the screen, so a tunnel start/stop does not discard a finished report.
+    LaunchedEffect(privateDnsMode, pausedByUser, currentRuleCount, dnsFallbackEnabled) {
+        if (diagnosticState is SelfDiagnosticUiState.Done) {
+            diagnosticState = SelfDiagnosticUiState.Idle
+        }
+    }
+
     fun leaveGuide(completed: Boolean) {
         // Read before it is cleared: a replay returns to settings, a first run to the home screen.
         val replay = guideReplay
@@ -915,7 +934,13 @@ fun KuiesBlockApp(
         guideVisible = false
         guideReplay = false
         guidePage = OnboardingPage.VPN_PERMISSION
-        destination = if (replay) BlockDestination.SETTINGS else BlockDestination.HOME
+        // A replay returns to settings over the existing home → settings stack; a first run starts
+        // again from the single home root.
+        backStack = if (replay) {
+            listOf(BlockDestination.HOME, BlockDestination.SETTINGS)
+        } else {
+            listOf(BlockDestination.HOME)
+        }
     }
 
     fun onGuidePrimaryAction() {
@@ -934,6 +959,13 @@ fun KuiesBlockApp(
                 else -> onToggleProtection()
             }
         }
+    }
+
+    // System back (button, gesture, predictive back) follows the same stack as the toolbar arrow.
+    // Dialogs/menus dismiss themselves first; at the root the handler is disabled so Android exits
+    // or returns to the previous app normally. The guide closes back to where it was opened.
+    BackHandler(enabled = guideVisible || backStack.size > 1) {
+        if (guideVisible) leaveGuide(completed = false) else goBack()
     }
 
     // The guide covers the app until it is finished or skipped, which is what "show it on first run"
@@ -968,22 +1000,18 @@ fun KuiesBlockApp(
             onRequestBatteryExemption = { requestBatteryExemption() },
             onToggleProtection = { onToggleProtection() },
             onOpenAppProtection = {
-                appProtectionReturnTo = BlockDestination.HOME
                 if (appProtectionStatus != AppProtectionStatus.APPLYING) {
                     appProtectionStatus = AppProtectionStatus.IDLE
                 }
-                destination = BlockDestination.APP_PROTECTION
+                navigateTo(BlockDestination.APP_PROTECTION)
             },
-            onOpenSettings = { destination = BlockDestination.SETTINGS },
+            onOpenSettings = { navigateTo(BlockDestination.SETTINGS) },
             dnsHealthSummary = dnsHealthSummary,
             filterPauseState = filterPauseState,
             canPauseLocalFilter = canPauseLocalFilter,
             onPauseLocalFilter = { pauseLocalFilter() },
             onResumeLocalFilter = { resumeLocalFilter() },
-            onOpenDnsHealth = {
-                healthReturnTo = BlockDestination.HOME
-                destination = BlockDestination.DNS_HEALTH
-            },
+            onOpenDnsHealth = { navigateTo(BlockDestination.DNS_HEALTH) },
             dnsResolvedOutsideTunnel =
                 ProtectionStatusHolder.dnsPath == tw.kuies.block.core.DnsPath.SYSTEM_PRIVATE_DNS,
             modifier = modifier
@@ -1029,17 +1057,11 @@ fun KuiesBlockApp(
             onInstallVerifiedUpdate = { verifiedUpdateFile?.let { launchUpdateInstaller(it) } },
             onOpenInstallPermission = { openInstallPermissionSettings() },
             onDismissUpdateDialog = { dismissUpdateDialog() },
-            onOpenInterceptionStrength = { destination = BlockDestination.INTERCEPTION_STRENGTH },
-            onOpenDnsHealth = {
-                healthReturnTo = BlockDestination.SETTINGS
-                destination = BlockDestination.DNS_HEALTH
-            },
-            onOpenRuleStats = {
-                ruleStatsReturnTo = BlockDestination.SETTINGS
-                destination = BlockDestination.RULE_STATS
-            },
+            onOpenInterceptionStrength = { navigateTo(BlockDestination.INTERCEPTION_STRENGTH) },
+            onOpenDnsHealth = { navigateTo(BlockDestination.DNS_HEALTH) },
+            onOpenRuleStats = { navigateTo(BlockDestination.RULE_STATS) },
             filterPausedByUser = pausedByUser,
-            onBack = { destination = BlockDestination.HOME },
+            onBack = { goBack() },
             modifier = modifier
         )
 
@@ -1051,7 +1073,7 @@ fun KuiesBlockApp(
             isServiceRunning = KuiesVpnService.isRunning,
             onSelectMode = { mode -> selectFilterMode(mode) },
             onSetSourceSelected = { source, selected -> selectFilterSource(source, selected) },
-            onBack = { destination = BlockDestination.SETTINGS },
+            onBack = { goBack() },
             modifier = modifier,
             pausedByUser = pausedByUser
         )
@@ -1067,7 +1089,7 @@ fun KuiesBlockApp(
                 setAppProtected(packageName, protected)
             },
             onRestoreAll = { restoreAllAppProtection() },
-            onBack = { destination = BlockDestination.SETTINGS },
+            onBack = { goBack() },
             modifier = modifier
         )
 
@@ -1075,16 +1097,11 @@ fun KuiesBlockApp(
             summary = dnsHealthSummary,
             privateDnsMode = privateDnsMode,
             diagnosticState = diagnosticState,
+            protectionActive = ProtectionStateRules.isInterceptionActive(protectionState),
             onRunDiagnostic = { runSelfDiagnostic() },
             onCancelDiagnostic = { cancelSelfDiagnostic() },
-            onOpenRuleStats = {
-                ruleStatsReturnTo = BlockDestination.DNS_HEALTH
-                destination = BlockDestination.RULE_STATS
-            },
-            onBack = {
-                if (diagnosticState == SelfDiagnosticUiState.Running) cancelSelfDiagnostic()
-                destination = healthReturnTo
-            },
+            onOpenRuleStats = { navigateTo(BlockDestination.RULE_STATS) },
+            onBack = { goBack() },
             modifier = modifier
         )
 
@@ -1093,7 +1110,7 @@ fun KuiesBlockApp(
             protectionActive = ProtectionStateRules.isInterceptionActive(protectionState),
             localFilterState = localFilterState,
             pauseRemainingMillis = (filterPauseState as? FilterPauseState.Paused)?.remainingMillis,
-            onBack = { destination = ruleStatsReturnTo },
+            onBack = { goBack() },
             modifier = modifier
         )
     }
