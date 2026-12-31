@@ -167,52 +167,47 @@
     <string name="app_protection_failed">新設定未套用，已保留上一份可用的防護設定。</string>
     <string name="app_protection_not_running">目前防護未啟用；變更會在下次啟用防護時套用。</string>
 
-    <!-- v0.7.2：DNS 健康摘要與歷史。 -->
-    <string name="dns_health_title">DNS 健康度</string>
-    <string name="dns_health_subtitle">最近 24 個小時區間的 App 可觀測統計</string>
-    <string name="dns_health_open">查看 DNS 健康與自我診斷</string>
+    <!-- v0.7.2：DNS 健康摘要與歷史；v0.7.3 精簡為結果優先。 -->
+    <string name="dns_health_title">DNS 健康</string>
+    <string name="dns_health_subtitle">最近 24 小時統計</string>
+    <string name="dns_health_open">查看 DNS 健康與診斷</string>
     <string name="dns_health_empty_title">尚無資料</string>
-    <string name="dns_health_empty_body">目前最近 24 個小時區間內還沒有可顯示的 DNS 統計；開始使用防護後才會累計。</string>
-    <string name="dns_health_success_rate">連線成功率</string>
-    <string name="dns_health_latency">DNS 回應速度</string>
-    <string name="dns_health_latency_avg">平均</string>
-    <string name="dns_health_fallback_switches">備援切換次數</string>
-    <string name="dns_health_local_block">本機規則攔截</string>
-    <string name="dns_health_local_allow">本機規則放行</string>
-    <string name="dns_health_queries">查詢總數</string>
-    <string name="dns_health_nxdomain">正常 NXDOMAIN</string>
-    <string name="dns_health_transient">暫時性切換失敗</string>
-    <string name="dns_health_probes">測試探測（不列入分母）</string>
+    <string name="dns_health_empty_body">開始使用防護後才會累計。</string>
+    <string name="dns_health_metrics_title">近 24 小時</string>
+    <string name="dns_health_success_rate_short">成功率</string>
+    <string name="dns_health_latency_short">平均延遲</string>
+    <string name="dns_health_fallback_short">備援切換</string>
+    <string name="dns_health_strict_warning">私人 DNS 可能繞過本機，統計僅含 App 流量</string>
     <string name="dns_health_history_title">最近 24 個小時狀態</string>
     <string name="dns_health_history_legend_ok">正常</string>
-    <string name="dns_health_history_legend_partial">部分失敗</string>
-    <string name="dns_health_history_legend_failed">上游失敗</string>
-    <string name="dns_health_history_legend_not_measured">未測上游</string>
+    <string name="dns_health_history_legend_partial">部分</string>
+    <string name="dns_health_history_legend_failed">失敗</string>
+    <string name="dns_health_history_legend_not_measured">未測</string>
     <string name="dns_health_history_legend_nodata">無資料</string>
     <string name="dns_health_history_range">約 24 小時前</string>
     <string name="dns_health_history_now">現在</string>
-    <string name="dns_health_statistics_scope">統計範圍</string>
-    <string name="dns_health_history_blocks_title">每小時狀態</string>
+    <string name="dns_health_info_toggle">統計與隱私說明</string>
+    <string name="dns_health_info_hide">收起說明</string>
     <string name="dns_health_summary_title">DNS 健康摘要</string>
     <string name="dns_health_summary_empty">尚無資料：開始使用防護後才會累計。</string>
     <string name="dns_health_summary_rate">成功率 %1$s</string>
     <string name="dns_health_summary_latency">平均回應 %1$s</string>
     <string name="dns_health_summary_switches">備援切換 %1$s</string>
 
-    <!-- v0.7.2：自我診斷。 -->
+    <!-- v0.7.2：自我診斷；v0.7.3 精簡為五列狀態。 -->
     <string name="self_diagnostic_title">自我診斷</string>
-    <string name="self_diagnostic_body">一鍵檢查目前網路、主 DNS、備援 DNS、TLS 與本機規則狀態；非破壞性，不修改任何設定。</string>
-    <string name="self_diagnostic_run">開始自我診斷</string>
-    <string name="self_diagnostic_running">檢查中…</string>
-    <string name="self_diagnostic_cancel">取消檢查</string>
-    <string name="self_diagnostic_network">目前網路</string>
+    <string name="self_diagnostic_run">開始診斷</string>
+    <string name="self_diagnostic_rerun">重新診斷</string>
+    <string name="self_diagnostic_running_line">檢查中…（最多約 12 秒）</string>
+    <string name="self_diagnostic_cancel">取消</string>
+    <string name="self_diagnostic_network">網路</string>
     <string name="self_diagnostic_primary">主 DNS</string>
     <string name="self_diagnostic_backup">備援 DNS</string>
-    <string name="self_diagnostic_tls">TLS 驗證</string>
-    <string name="self_diagnostic_rules">本機規則生效狀態</string>
+    <string name="self_diagnostic_tls">TLS</string>
+    <string name="self_diagnostic_rules">本機規則</string>
+    <string name="self_diagnostic_untested">未測</string>
+    <string name="self_diagnostic_checking">檢查中</string>
     <string name="self_diagnostic_checked_at">檢查時間：%1$s</string>
-    <string name="self_diagnostic_not_run">尚未執行自我診斷。</string>
-    <string name="self_diagnostic_limitations">診斷限制</string>
 
     <!-- v0.7.2：誤擋快速排除（暫時暫停本機過濾）。 -->
     <string name="filter_pause_title">誤擋快速排除</string>
@@ -222,24 +217,23 @@
     <string name="filter_pause_idle_scope_title">只影響本機過濾</string>
     <string name="filter_pause_unavailable">目前沒有生效中的本機規則可暫停。</string>
 
-    <!-- v0.7.2：DNS 規則命中來源統計。 -->
-    <string name="rule_stats_title">規則命中來源統計</string>
-    <string name="rule_stats_entry_subtitle">查看各過濾清單命中、共同命中與重疊</string>
-    <string name="rule_stats_overview">本期總覽</string>
-    <string name="rule_stats_total_blocks">本機封鎖事件（去重）</string>
-    <string name="rule_stats_overlap_blocks">多清單共同命中事件</string>
-    <string name="rule_stats_local_allow">本機放行命中</string>
-    <string name="rule_stats_sources_title">各過濾清單</string>
-    <string name="rule_stats_manual_title">本機手動規則</string>
-    <string name="rule_stats_attribution_title">歸因與去重方式</string>
-    <string name="rule_stats_scope_title">隱私與限制</string>
-    <string name="rule_stats_current_state">目前狀態</string>
-    <string name="rule_stats_empty">尚無資料：還沒有本機規則處理過的查詢。</string>
+    <!-- v0.7.2：DNS 規則命中來源統計；v0.7.3 精簡為狀態、數字與清單。 -->
+    <string name="rule_stats_title">規則命中</string>
+    <string name="rule_stats_entry_subtitle">查看各清單命中與重疊</string>
+    <string name="rule_stats_overview">本期</string>
+    <string name="rule_stats_total_short">封鎖</string>
+    <string name="rule_stats_overlap_short">重疊</string>
+    <string name="rule_stats_allow_short">放行</string>
+    <string name="rule_stats_sources_title">各清單</string>
+    <string name="rule_stats_manual_title">手動規則</string>
+    <string name="rule_stats_info_toggle">統計方式</string>
+    <string name="rule_stats_info_hide">收起說明</string>
+    <string name="rule_stats_empty">尚無資料</string>
 
     <!-- v0.7.2：設定頁的健康與統計入口。 -->
     <string name="settings_health_section">DNS 健康與統計</string>
-    <string name="settings_health_section_body">健康度、自我診斷與規則命中來源</string>
-    <string name="settings_health_open">DNS 健康與自我診斷</string>
+    <string name="settings_health_section_body">健康度、診斷與規則命中來源</string>
+    <string name="settings_health_open">DNS 健康與診斷</string>
     <string name="settings_health_open_body">查看最近 24 小時健康度並執行一鍵診斷</string>
     <string name="settings_rule_stats_open_body">查看各清單命中與重疊歸因</string>
     <string name="action_open">開啟</string>

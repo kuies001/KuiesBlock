@@ -6,6 +6,7 @@ import tw.kuies.block.dns.NetworkDiagnostic
 import tw.kuies.block.dns.NetworkKind
 import tw.kuies.block.dns.PrivateDnsMode
 import tw.kuies.block.dns.RuleEffectDiagnostic
+import tw.kuies.block.dns.SelfDiagnosticReport
 import tw.kuies.block.dns.TlsDiagnostic
 import tw.kuies.block.doh.DohFailure
 
@@ -139,4 +140,73 @@ object SelfDiagnosticPresentation {
     fun runningText(): String = "檢查中…（最多約 12 秒，可取消）"
 
     fun notRunText(): String = "尚未執行自我診斷。"
+
+    // --- Compact one-line statuses used by the diagnostics screen -------------------------------
+
+    fun shortNetworkStatus(network: NetworkDiagnostic): String = when (network.state) {
+        DiagnosticState.OK -> "正常 · ${networkLabel(network.kind)}"
+        DiagnosticState.DEGRADED -> "可用 · 未驗證"
+        DiagnosticState.FAILED -> "異常 · 無網路"
+        else -> "未測"
+    }
+
+    fun shortEndpointStatus(item: EndpointDiagnostic): String = when (item.state) {
+        DiagnosticState.OK -> "正常" + shortLatency(item.latencyMillis)
+        DiagnosticState.DEGRADED -> "異常 · 回應異常" + shortLatency(item.latencyMillis)
+        DiagnosticState.FAILED -> "異常 · ${shortFailure(item.failure)}" + shortLatency(item.latencyMillis)
+        DiagnosticState.DISABLED -> "未測 · 已關閉"
+        DiagnosticState.UNKNOWN, DiagnosticState.NOT_TESTED -> "未測"
+    }
+
+    fun shortTlsStatus(tls: TlsDiagnostic): String = when (tls.state) {
+        DiagnosticState.OK -> "正常"
+        DiagnosticState.FAILED -> "異常 · 憑證失敗"
+        DiagnosticState.DEGRADED -> "異常 · 回應異常"
+        DiagnosticState.UNKNOWN, DiagnosticState.NOT_TESTED, DiagnosticState.DISABLED -> "未測"
+    }
+
+    fun shortRulesStatus(
+        rules: RuleEffectDiagnostic,
+        protectionActive: Boolean = true
+    ): String = when (rules.state) {
+        tw.kuies.block.filter.LocalFilterState.ACTIVE ->
+            if (protectionActive) "正常 · ${rules.usableRuleCount} 條" else "未生效 · 防護未啟用"
+        tw.kuies.block.filter.LocalFilterState.PAUSED_PRIVATE_DNS -> "未套用 · 私人 DNS"
+        tw.kuies.block.filter.LocalFilterState.PAUSED_BY_USER -> "已暫停"
+        tw.kuies.block.filter.LocalFilterState.NO_RULES -> "異常 · 無規則"
+    }
+
+    private fun shortLatency(latencyMillis: Long?): String =
+        latencyMillis?.takeIf { it >= 0L }?.let { " · ${DnsHealthPresentation.formatMillis(it)}" } ?: ""
+
+    fun shortFailure(failure: DohFailure?): String = when (failure) {
+        null -> "無法連線"
+        DohFailure.PROTOCOL_NOT_DOH, DohFailure.INVALID_ENDPOINT -> "設定無效"
+        DohFailure.CONNECT_FAILED -> "無法連線"
+        DohFailure.TLS_FAILED -> "TLS 失敗"
+        DohFailure.TIMEOUT -> "逾時"
+        DohFailure.HTTP_STATUS -> "伺服器錯誤"
+        DohFailure.CONTENT_TYPE, DohFailure.MALFORMED_RESPONSE, DohFailure.TRANSACTION_ID_MISMATCH,
+        DohFailure.EMPTY_BODY, DohFailure.TOO_LARGE -> "回應異常"
+        DohFailure.IO -> "網路讀寫失敗"
+    }
+
+    /**
+     * One short warning for the relevant risk behind the five rows, or null when nothing needs
+     * highlighting. Strict Private DNS is already warned about at the top of the screen.
+     */
+    fun warningLine(report: SelfDiagnosticReport, protectionActive: Boolean = true): String? = when {
+        report.network.state == DiagnosticState.FAILED -> "無可用網路，DNS 未測試"
+        report.primary.state == DiagnosticState.FAILED &&
+            report.backup.state == DiagnosticState.FAILED -> "主 DNS 與備援 DNS 異常"
+        report.primary.state == DiagnosticState.FAILED &&
+            report.backup.state == DiagnosticState.OK -> "主 DNS 異常，目前由備援提供"
+        report.primary.state == DiagnosticState.FAILED -> "主 DNS 異常"
+        report.primary.state == DiagnosticState.DEGRADED -> "主 DNS 回應異常"
+        report.backup.state == DiagnosticState.FAILED -> "備援 DNS 異常"
+        report.tls.state == DiagnosticState.FAILED -> "TLS 驗證失敗"
+        report.rules.state == tw.kuies.block.filter.LocalFilterState.ACTIVE && !protectionActive ->
+            "防護未啟用，本機規則未運作"
+        else -> null
+    }
 }

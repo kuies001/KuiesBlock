@@ -104,4 +104,20 @@ object DnsHealthPresentation {
 
     fun lastUpdatedText(summary: DnsHealthSummary, formattedClock: String): String =
         if (summary.generatedAtMillis <= 0L) "尚未更新" else "更新於 $formattedClock"
+
+    /** One compact line of secondary counts; test probes stay separate from the query total. */
+    fun detailLine(summary: DnsHealthSummary): String {
+        if (!summary.hasData) return ""
+        val parts = mutableListOf(
+            "查詢 ${summary.queries}",
+            "封鎖 ${summary.localBlock}",
+            "放行 ${summary.localAllow}",
+            "無此網域 " + if (summary.hasUpstreamSamples) "${summary.nxdomain}" else "—",
+            "測試 ${summary.probes}"
+        )
+        if (summary.transientSwitchFailures > 0) {
+            parts.add("暫時失敗 ${summary.transientSwitchFailures}")
+        }
+        return parts.joinToString(" · ")
+    }
 }

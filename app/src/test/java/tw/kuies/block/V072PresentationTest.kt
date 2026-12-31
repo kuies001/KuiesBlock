@@ -6,7 +6,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import tw.kuies.block.data.DnsHealthSummary
 import tw.kuies.block.data.DnsHourHealth
+import tw.kuies.block.dns.DiagnosticState
+import tw.kuies.block.dns.EndpointDiagnostic
+import tw.kuies.block.dns.NetworkDiagnostic
+import tw.kuies.block.dns.NetworkKind
 import tw.kuies.block.dns.PrivateDnsMode
+import tw.kuies.block.dns.RuleEffectDiagnostic
+import tw.kuies.block.dns.SelfDiagnosticReport
+import tw.kuies.block.dns.TlsDiagnostic
+import tw.kuies.block.doh.DohFailure
 import tw.kuies.block.filter.FilterPauseState
 import tw.kuies.block.filter.FilterPauseController
 import tw.kuies.block.filter.LocalFilterState
@@ -16,6 +24,7 @@ import tw.kuies.block.filter.RuleHitStatsData
 import tw.kuies.block.ui.DnsHealthPresentation
 import tw.kuies.block.ui.FilterPausePresentation
 import tw.kuies.block.ui.RuleStatsPresentation
+import tw.kuies.block.ui.SelfDiagnosticPresentation
 
 class V072PresentationTest {
 
@@ -146,12 +155,14 @@ class V072PresentationTest {
         assertTrue(scope.contains("上游 AdGuard Home"))
         assertTrue(scope.contains("無法由本機區分"))
         assertTrue(RuleStatsPresentation.activationNote(LocalFilterState.PAUSED_PRIVATE_DNS, null)
-            .contains("不經過本機"))
+            .contains("私人 DNS"))
         assertTrue(RuleStatsPresentation.activationNote(LocalFilterState.PAUSED_BY_USER, 61_000L)
             .contains("1:01"))
         assertTrue(RuleStatsPresentation.disabledWhenNotRunning().contains("防護未啟用"))
+        assertEquals("本機過濾運行中", RuleStatsPresentation.statusLine(true, LocalFilterState.ACTIVE, null))
+        assertEquals("防護未啟用", RuleStatsPresentation.statusLine(false, LocalFilterState.ACTIVE, null))
         assertEquals(
-            "過濾清單內容已更新，統計重新累計",
+            "清單已更新，重新累計",
             RuleStatsPresentation.resetReasonLabel(RuleHitResetReason.RULES_UPDATED)
         )
         assertTrue(RuleStatsPresentation.resetReasonLabel(RuleHitResetReason.RETENTION_EXPIRED)
@@ -165,12 +176,96 @@ class V072PresentationTest {
         assertEquals("0", RuleStatsPresentation.overlapBlocksText(oneBlock))
         assertEquals("0", RuleStatsPresentation.localAllowText(oneBlock))
         assertEquals("尚無資料", RuleStatsPresentation.totalBlocksText(RuleHitStatsData()))
-        assertEquals("尚無命中", RuleStatsPresentation.sourceHitLine(RuleHitSourceCount("a", "A")))
+        assertEquals("—", RuleStatsPresentation.sourceHitLine(RuleHitSourceCount("a", "A")))
         assertTrue(
             RuleStatsPresentation.sourceHitLine(RuleHitSourceCount("a", "A", attributed = 2, coMatched = 1))
-                .contains("歸屬 2 次 · 共同命中 1 次")
+                .contains("命中 2 · 共同 1")
         )
-        assertTrue(RuleStatsPresentation.manualRulesLine(RuleHitStatsData()).contains("0 次"))
+        assertEquals("", RuleStatsPresentation.manualRulesLine(RuleHitStatsData()))
+        assertEquals(
+            "命中 4",
+            RuleStatsPresentation.manualRulesLine(RuleHitStatsData(manualAttributedBlocks = 4))
+        )
+    }
+
+    @Test
+    fun compactDiagnosticAndHealthLinesStayShortAndTruthful() {
+        assertEquals("尚未選擇過濾清單", RuleStatsPresentation.noSourcesText())
+        assertTrue(DnsHealthPresentation.detailLine(summary()).contains("查詢 10"))
+        assertTrue(DnsHealthPresentation.detailLine(summary()).contains("測試 1"))
+        assertTrue(DnsHealthPresentation.detailLine(summary()).contains("無此網域 1"))
+        assertFalse(DnsHealthPresentation.detailLine(summary()).contains("暫時失敗"))
+        assertTrue(DnsHealthPresentation.detailLine(summary().copy(transientSwitchFailures = 2))
+            .contains("暫時失敗 2"))
+        assertEquals("", DnsHealthPresentation.detailLine(DnsHealthSummary.empty(0L)))
+
+        assertEquals("正常 · Wi-Fi／區域網路", SelfDiagnosticPresentation.shortNetworkStatus(
+            NetworkDiagnostic(NetworkKind.LOCAL_LAN, true, DiagnosticState.OK)
+        ))
+        assertEquals("異常 · 無網路", SelfDiagnosticPresentation.shortNetworkStatus(
+            NetworkDiagnostic(NetworkKind.NONE, null, DiagnosticState.FAILED)
+        ))
+        assertEquals("正常 · 30 毫秒", SelfDiagnosticPresentation.shortEndpointStatus(
+            EndpointDiagnostic(DiagnosticState.OK, latencyMillis = 30L)
+        ))
+        assertEquals("異常 · TLS 失敗", SelfDiagnosticPresentation.shortEndpointStatus(
+            EndpointDiagnostic(DiagnosticState.FAILED, failure = DohFailure.TLS_FAILED)
+        ))
+        assertEquals("未測 · 已關閉", SelfDiagnosticPresentation.shortEndpointStatus(
+            EndpointDiagnostic(DiagnosticState.DISABLED)
+        ))
+        assertEquals("正常", SelfDiagnosticPresentation.shortTlsStatus(TlsDiagnostic(DiagnosticState.OK)))
+        assertEquals("異常 · 憑證失敗", SelfDiagnosticPresentation.shortTlsStatus(
+            TlsDiagnostic(DiagnosticState.FAILED, failure = DohFailure.TLS_FAILED)
+        ))
+        assertEquals("未測", SelfDiagnosticPresentation.shortTlsStatus(
+            TlsDiagnostic(DiagnosticState.UNKNOWN)
+        ))
+        assertEquals("正常 · 1234 條", SelfDiagnosticPresentation.shortRulesStatus(
+            RuleEffectDiagnostic(LocalFilterState.ACTIVE, 1234)
+        ))
+        assertEquals("未生效 · 防護未啟用", SelfDiagnosticPresentation.shortRulesStatus(
+            RuleEffectDiagnostic(LocalFilterState.ACTIVE, 1234),
+            protectionActive = false
+        ))
+        assertEquals("可用 · 未驗證", SelfDiagnosticPresentation.shortNetworkStatus(
+            NetworkDiagnostic(NetworkKind.LOCAL_LAN, false, DiagnosticState.DEGRADED)
+        ))
+        assertEquals("未套用 · 私人 DNS", SelfDiagnosticPresentation.shortRulesStatus(
+            RuleEffectDiagnostic(LocalFilterState.PAUSED_PRIVATE_DNS, 10)
+        ))
+        assertEquals("已暫停", SelfDiagnosticPresentation.shortRulesStatus(
+            RuleEffectDiagnostic(LocalFilterState.PAUSED_BY_USER, 10)
+        ))
+        val baseReport = SelfDiagnosticReport(
+            checkedAtMillis = 1L,
+            network = NetworkDiagnostic(NetworkKind.LOCAL_LAN, true, DiagnosticState.OK),
+            primary = EndpointDiagnostic(DiagnosticState.OK, latencyMillis = 10L),
+            backup = EndpointDiagnostic(DiagnosticState.OK, latencyMillis = 20L),
+            tls = TlsDiagnostic(DiagnosticState.OK),
+            rules = RuleEffectDiagnostic(LocalFilterState.ACTIVE, 3),
+            privateDnsMode = PrivateDnsMode.OFF
+        )
+        assertEquals(null, SelfDiagnosticPresentation.warningLine(baseReport))
+        assertEquals(
+            "主 DNS 異常，目前由備援提供",
+            SelfDiagnosticPresentation.warningLine(
+                baseReport.copy(primary = EndpointDiagnostic(DiagnosticState.FAILED, failure = DohFailure.TLS_FAILED))
+            )
+        )
+        assertEquals(
+            "無可用網路，DNS 未測試",
+            SelfDiagnosticPresentation.warningLine(
+                baseReport.copy(network = NetworkDiagnostic(NetworkKind.NONE, null, DiagnosticState.FAILED))
+            )
+        )
+        assertEquals(
+            "防護未啟用，本機規則未運作",
+            SelfDiagnosticPresentation.warningLine(baseReport, protectionActive = false)
+        )
+        val noUpstream = summary(success = 0, failure = 0, rate = null)
+        assertTrue(DnsHealthPresentation.detailLine(noUpstream).contains("無此網域 —"))
+        assertFalse(DnsHealthPresentation.detailLine(noUpstream).contains("無此網域 0"))
     }
 
     @Test
