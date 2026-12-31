@@ -1,6 +1,15 @@
 package tw.kuies.block.ui
 
+import tw.kuies.block.dns.PrivateDnsMode
 import tw.kuies.block.filter.FilterPauseState
+
+/** Why the bounded local-filter pause cannot run right now; [NONE] means it is available. */
+enum class FilterPauseUnavailableReason {
+    NONE,
+    PROTECTION_INACTIVE,
+    PRIVATE_DNS_STRICT,
+    NO_RULES
+}
 
 /** Wording for the bounded "quick unblock" pause of local filtering. */
 object FilterPausePresentation {
@@ -19,21 +28,48 @@ object FilterPausePresentation {
     fun pauseHeadline(): String = "本機過濾已暫時暫停"
 
     fun remainingLine(state: FilterPauseState): String = when (state) {
-        is FilterPauseState.Paused -> "剩餘 ${remainingText(state.remainingMillis)}，到期後會自動恢復原本強度與所有規則。"
+        is FilterPauseState.Paused -> pausedLine(state)
         FilterPauseState.Off -> ""
     }
 
-    fun idleBody(): String =
-        "遇到誤擋時，可暫時暫停 KuiesBlock 本機過濾 ${DURATION_MINUTES} 分鐘；到期會自動恢復原本強度與所有規則。"
+    fun pausedLine(state: FilterPauseState): String =
+        "已暫停 · 剩餘 ${remainingText((state as FilterPauseState.Paused).remainingMillis)}，到期自動恢復"
 
-    fun pausedScopeNote(): String =
-        "暫停範圍只有 KuiesBlock 的本機過濾規則：VPN 仍運作，查詢仍走原本的加密上游；" +
-            "上游 AdGuard Home 過濾與系統私人 DNS（含 strict 模式）不受此控制，網站是否可用仍取決於它們。"
+    /** One short line: what the control does and that it reverses itself. */
+    fun idleBody(): String = "試試暫停本機過濾；${DURATION_MINUTES} 分鐘後自動恢復。"
 
-    fun idleScopeNote(): String =
-        "只暫停本機過濾，不會停用 VPN 或私人 DNS；上游 AdGuard Home 過濾仍會生效。"
+    /** The scope stays one short line and never promises anything about the upstream resolver. */
+    fun pausedScopeNote(): String = "僅本機規則；上游過濾不受影響。"
 
-    fun unavailableNote(): String = "目前沒有生效中的本機規則可暫停。"
+    fun idleScopeNote(): String = pausedScopeNote()
+
+    fun unavailableNote(): String = "目前無本機規則可暫停"
+
+    fun unavailableReasonText(reason: FilterPauseUnavailableReason): String = when (reason) {
+        FilterPauseUnavailableReason.NONE -> ""
+        FilterPauseUnavailableReason.PROTECTION_INACTIVE -> "請先啟用防護"
+        FilterPauseUnavailableReason.PRIVATE_DNS_STRICT -> "私人 DNS 接管，無法暫停本機過濾"
+        FilterPauseUnavailableReason.NO_RULES -> "目前無本機規則可暫停"
+    }
+
+    /**
+     * The pause is offered only when it would really change the packet path. Strict Private DNS
+     * bypasses the tunnel, no stored rules means nothing to pause, and a stopped service has no
+     * local filtering at all — each keeps the same visible, disabled control with its own reason.
+     */
+    fun unavailableReason(
+        protectionActive: Boolean,
+        privateDnsMode: PrivateDnsMode,
+        usableRuleCount: Int
+    ): FilterPauseUnavailableReason = when {
+        !protectionActive -> FilterPauseUnavailableReason.PROTECTION_INACTIVE
+        privateDnsMode == PrivateDnsMode.HOSTNAME -> FilterPauseUnavailableReason.PRIVATE_DNS_STRICT
+        usableRuleCount <= 0 -> FilterPauseUnavailableReason.NO_RULES
+        else -> FilterPauseUnavailableReason.NONE
+    }
+
+    fun canPause(reason: FilterPauseUnavailableReason): Boolean =
+        reason == FilterPauseUnavailableReason.NONE
 
     fun pauseActionLabel(): String = "暫停本機過濾 ${DURATION_MINUTES} 分鐘"
 

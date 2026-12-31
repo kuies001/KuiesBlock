@@ -37,7 +37,14 @@ data class KuiesExtendedColors(
     val waveFront: Color,
     val warning: Color,
     val warningContainer: Color,
-    val warningBorder: Color
+    val warningBorder: Color,
+    // v0.7.4: 個別 App 防護 is the app's key entry; a cool teal tint separates it from ordinary
+    // cards without borrowing the error red or the bright primary start/stop button colour.
+    val appEntryContainer: Color,
+    val appEntryBorder: Color,
+    val appEntryIconTile: Color,
+    val appEntryIconTint: Color,
+    val appEntryChevron: Color
 )
 
 private val LightExtendedColors = KuiesExtendedColors(
@@ -57,7 +64,12 @@ private val LightExtendedColors = KuiesExtendedColors(
     waveFront = Color(0xFFC6E6DC),
     warning = Color(0xFF7A5208),
     warningContainer = Color(0xFFFFF4DD),
-    warningBorder = Color(0xFFE6D1A1)
+    warningBorder = Color(0xFFE6D1A1),
+    appEntryContainer = Color(0xFFE1F4F1),
+    appEntryBorder = Color(0xFF14857C),
+    appEntryIconTile = Color(0xFFC4ECE7),
+    appEntryIconTint = Color(0xFF06554B),
+    appEntryChevron = Color(0xFF0B6B62)
 )
 
 private val DarkExtendedColors = KuiesExtendedColors(
@@ -77,7 +89,12 @@ private val DarkExtendedColors = KuiesExtendedColors(
     waveFront = Color(0xFF102C2B),
     warning = Color(0xFFE8BC62),
     warningContainer = Color(0xFF23221C),
-    warningBorder = Color(0xFF4A4333)
+    warningBorder = Color(0xFF4A4333),
+    appEntryContainer = Color(0xFF123139),
+    appEntryBorder = Color(0xFF4FD6E0),
+    appEntryIconTile = Color(0xFF1B4650),
+    appEntryIconTint = Color(0xFF8CE8F0),
+    appEntryChevron = Color(0xFF7FDDE6)
 )
 
 val LocalKuiesExtendedColors = staticCompositionLocalOf { LightExtendedColors }

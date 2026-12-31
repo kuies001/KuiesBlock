@@ -40,6 +40,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import tw.kuies.block.R
 import tw.kuies.block.core.ProtectionState
+import tw.kuies.block.data.DnsHealthSummary
 import tw.kuies.block.data.ThemeMode
 import tw.kuies.block.dns.PrivateDnsMode
 import tw.kuies.block.filter.FilterAutoUpdateSettings
@@ -111,6 +112,7 @@ fun SettingsScreen(
     onOpenInterceptionStrength: () -> Unit,
     onOpenDnsHealth: () -> Unit = {},
     onOpenRuleStats: () -> Unit = {},
+    dnsHealthSummary: DnsHealthSummary = DnsHealthSummary.empty(0L),
     filterPausedByUser: Boolean = false,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
@@ -150,6 +152,7 @@ fun SettingsScreen(
             onOpenVpnSettings = onOpenVpnSettings
         )
         HealthToolsSection(
+            summary = dnsHealthSummary,
             onOpenDnsHealth = onOpenDnsHealth,
             onOpenRuleStats = onOpenRuleStats
         )
@@ -498,9 +501,16 @@ private fun SettingsHeader(onBack: () -> Unit) {
     }
 }
 
-/** Entry card for the v0.7.2 health/self-diagnostic page and the list-level rule-hit statistics. */
+/**
+ * One card for the DNS health page and the list-level rule-hit statistics.
+ *
+ * The 24-hour summary that used to sit on the home screen is folded into the first row's subtitle:
+ * the same tap opens DNS health (with self-diagnostic), so the summary adds information without
+ * adding another entry point.
+ */
 @Composable
 private fun HealthToolsSection(
+    summary: DnsHealthSummary,
     onOpenDnsHealth: () -> Unit,
     onOpenRuleStats: () -> Unit
 ) {
@@ -509,10 +519,20 @@ private fun HealthToolsSection(
         subtitle = stringResource(R.string.settings_health_section_body),
         iconRes = R.drawable.ic_server
     ) {
+        val summaryLine = if (!summary.hasData) {
+            stringResource(R.string.settings_health_summary_empty)
+        } else {
+            stringResource(
+                R.string.settings_health_summary_line,
+                DnsHealthPresentation.successRateText(summary),
+                DnsHealthPresentation.latencyText(summary),
+                DnsHealthPresentation.fallbackSwitchText(summary)
+            )
+        }
         KuiesSettingsRow(
             iconRes = R.drawable.ic_dns,
             title = stringResource(R.string.settings_health_open),
-            subtitle = stringResource(R.string.settings_health_open_body),
+            subtitle = summaryLine,
             onClick = onOpenDnsHealth
         )
         KuiesSettingsRow(

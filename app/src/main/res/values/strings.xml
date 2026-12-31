@@ -169,7 +169,6 @@
 
     <!-- v0.7.2：DNS 健康摘要與歷史；v0.7.3 精簡為結果優先。 -->
     <string name="dns_health_title">DNS 健康</string>
-    <string name="dns_health_subtitle">最近 24 小時統計</string>
     <string name="dns_health_open">查看 DNS 健康與診斷</string>
     <string name="dns_health_empty_title">尚無資料</string>
     <string name="dns_health_empty_body">開始使用防護後才會累計。</string>
@@ -188,11 +187,6 @@
     <string name="dns_health_history_now">現在</string>
     <string name="dns_health_info_toggle">統計與隱私說明</string>
     <string name="dns_health_info_hide">收起說明</string>
-    <string name="dns_health_summary_title">DNS 健康摘要</string>
-    <string name="dns_health_summary_empty">尚無資料：開始使用防護後才會累計。</string>
-    <string name="dns_health_summary_rate">成功率 %1$s</string>
-    <string name="dns_health_summary_latency">平均回應 %1$s</string>
-    <string name="dns_health_summary_switches">備援切換 %1$s</string>
 
     <!-- v0.7.2：自我診斷；v0.7.3 精簡為五列狀態。 -->
     <string name="self_diagnostic_title">自我診斷</string>
@@ -209,13 +203,16 @@
     <string name="self_diagnostic_checking">檢查中</string>
     <string name="self_diagnostic_checked_at">檢查時間：%1$s</string>
 
-    <!-- v0.7.2：誤擋快速排除（暫時暫停本機過濾）。 -->
+    <!-- v0.7.4：誤擋快速排除精簡為一個目的、一個動作與短原因。 -->
     <string name="filter_pause_title">誤擋快速排除</string>
-    <string name="filter_pause_paused_title">本機過濾已暫時暫停</string>
+    <string name="filter_pause_body">試試暫停本機過濾；5 分鐘後自動恢復。</string>
+    <string name="filter_pause_action">暫停本機過濾 5 分鐘</string>
     <string name="filter_pause_resume">立即恢復</string>
-    <string name="filter_pause_scope_title">暫停範圍</string>
-    <string name="filter_pause_idle_scope_title">只影響本機過濾</string>
-    <string name="filter_pause_unavailable">目前沒有生效中的本機規則可暫停。</string>
+    <string name="filter_pause_paused_body">已暫停 · 剩餘 %1$s，到期自動恢復</string>
+    <string name="filter_pause_scope_short">僅本機規則；上游過濾不受影響</string>
+    <string name="filter_pause_unavailable_strict">私人 DNS 接管，無法暫停本機過濾</string>
+    <string name="filter_pause_unavailable_no_rules">目前無本機規則可暫停</string>
+    <string name="filter_pause_unavailable_inactive">請先啟用防護</string>
 
     <!-- v0.7.2：DNS 規則命中來源統計；v0.7.3 精簡為狀態、數字與清單。 -->
     <string name="rule_stats_title">規則命中</string>
@@ -230,11 +227,12 @@
     <string name="rule_stats_info_hide">收起說明</string>
     <string name="rule_stats_empty">尚無資料</string>
 
-    <!-- v0.7.2：設定頁的健康與統計入口。 -->
+    <!-- v0.7.2：設定頁的健康與統計入口；v0.7.4 將首頁健康摘要併入同一列。 -->
     <string name="settings_health_section">DNS 健康與統計</string>
-    <string name="settings_health_section_body">健康度、診斷與規則命中來源</string>
+    <string name="settings_health_section_body">最近 24 小時健康摘要、自我診斷與規則命中來源</string>
     <string name="settings_health_open">DNS 健康與診斷</string>
-    <string name="settings_health_open_body">查看最近 24 小時健康度並執行一鍵診斷</string>
+    <string name="settings_health_summary_line">成功率 %1$s · 延遲 %2$s · 備援 %3$s</string>
+    <string name="settings_health_summary_empty">尚無資料 · 開始使用防護後才會累計</string>
     <string name="settings_rule_stats_open_body">查看各清單命中與重疊歸因</string>
     <string name="action_open">開啟</string>
 </resources>
