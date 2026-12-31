@@ -17,6 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -25,7 +26,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -97,14 +103,14 @@ fun HomeScreen(
             onToggleProtection = onToggleProtection
         )
 
-        FilterPauseCard(
+        AppProtectionEntry(onOpen = onOpenAppProtection)
+
+        FilterPauseRow(
             state = filterPauseState,
             unavailableReason = pauseUnavailableReason,
             onPause = onPauseLocalFilter,
             onResume = onResumeLocalFilter
         )
-
-        AppProtectionEntry(onOpen = onOpenAppProtection)
 
         BatteryExemptionCard(
             granted = batteryExemptionGranted,
@@ -517,23 +523,27 @@ private fun DnsFallbackCard(
 }
 
 /**
- * Bounded quick-unblock: one short purpose line, one action and a single short scope line.
- *
- * The same visible control stays on screen when the pause cannot act (strict system resolver, no
- * stored rules, protection off) and is disabled with its reason underneath, rather than vanishing
- * or pretending to work. It only ever pauses KuiesBlock's local rules; the VPN, the encrypted
- * upstream and upstream filtering are untouched.
+ * Bounded quick-unblock as one compact row: icon, title and chevron, like any other entry.
+ * Nothing else is drawn until the user taps. Tapping opens a small dialog with the single
+ * "pause local filtering 5 minutes" action (or the resume action while paused); the row itself
+ * never pauses immediately. When the pause cannot act (strict system resolver, no stored rules,
+ * protection off) the dialog still opens, states the one-line reason and keeps the pause action
+ * disabled. It only ever pauses KuiesBlock's local rules; the VPN, the encrypted upstream and
+ * upstream filtering are untouched.
  */
 @Composable
-private fun FilterPauseCard(
+private fun FilterPauseRow(
     state: FilterPauseState,
     unavailableReason: FilterPauseUnavailableReason,
     onPause: () -> Unit,
     onResume: () -> Unit
 ) {
     val paused = state is FilterPauseState.Paused
-    val canPause = FilterPausePresentation.canPause(unavailableReason)
-    KuiesCard(highlighted = paused) {
+    var showDialog by rememberSaveable { mutableStateOf(false) }
+    KuiesCard(
+        highlighted = paused,
+        onClick = { showDialog = true }
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -546,70 +556,129 @@ private fun FilterPauseCard(
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f)
             )
-        }
-        Text(
-            text = if (paused) {
-                stringResource(
-                    R.string.filter_pause_paused_body,
-                    FilterPausePresentation.remainingText(
-                        (state as FilterPauseState.Paused).remainingMillis
-                    )
-                )
-            } else {
-                stringResource(R.string.filter_pause_body)
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = if (paused) {
-                MaterialTheme.colorScheme.secondary
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            modifier = Modifier.fillMaxWidth()
-        )
-        if (paused) {
-            Button(
-                onClick = onResume,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Text(stringResource(R.string.filter_pause_resume))
-            }
-        } else {
-            OutlinedButton(
-                onClick = onPause,
-                enabled = canPause,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            ) {
-                Text(stringResource(R.string.filter_pause_action))
-            }
-            if (!canPause) {
+            if (paused) {
                 Text(
                     text = stringResource(
-                        when (unavailableReason) {
-                            FilterPauseUnavailableReason.PROTECTION_INACTIVE ->
-                                R.string.filter_pause_unavailable_inactive
-                            FilterPauseUnavailableReason.PRIVATE_DNS_STRICT ->
-                                R.string.filter_pause_unavailable_strict
-                            FilterPauseUnavailableReason.NO_RULES ->
-                                R.string.filter_pause_unavailable_no_rules
-                            FilterPauseUnavailableReason.NONE -> R.string.filter_pause_unavailable_no_rules
-                        }
+                        R.string.filter_pause_paused_short,
+                        FilterPausePresentation.remainingText(
+                            (state as FilterPauseState.Paused).remainingMillis
+                        )
                     ),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.secondary,
+                    maxLines = 1
+                )
+            }
+            Icon(
+                painter = painterResource(R.drawable.ic_chevron_right),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+    if (showDialog) {
+        FilterPauseDialog(
+            state = state,
+            unavailableReason = unavailableReason,
+            onPause = {
+                onPause()
+                showDialog = false
+            },
+            onResume = {
+                onResume()
+                showDialog = false
+            },
+            onDismiss = { showDialog = false }
+        )
+    }
+}
+
+/** Small dialog for the compact quick-unblock row: one action, one short line at most. */
+@Composable
+private fun FilterPauseDialog(
+    state: FilterPauseState,
+    unavailableReason: FilterPauseUnavailableReason,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val paused = state is FilterPauseState.Paused
+    val canPause = FilterPausePresentation.canPause(unavailableReason)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.filter_pause_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                when {
+                    paused -> Text(
+                        stringResource(
+                            R.string.filter_pause_paused_body,
+                            FilterPausePresentation.remainingText(
+                                (state as FilterPauseState.Paused).remainingMillis
+                            )
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                    !canPause -> Text(
+                        stringResource(
+                            when (unavailableReason) {
+                                FilterPauseUnavailableReason.PROTECTION_INACTIVE ->
+                                    R.string.filter_pause_unavailable_inactive
+                                FilterPauseUnavailableReason.PRIVATE_DNS_STRICT ->
+                                    R.string.filter_pause_unavailable_strict
+                                FilterPauseUnavailableReason.NO_RULES ->
+                                    R.string.filter_pause_unavailable_no_rules
+                                FilterPauseUnavailableReason.NONE ->
+                                    R.string.filter_pause_unavailable_no_rules
+                            }
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (paused || canPause) {
+                    Text(
+                        text = stringResource(R.string.filter_pause_scope_short),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (paused) {
+                Button(
+                    onClick = onResume,
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text(stringResource(R.string.filter_pause_resume))
+                }
+            } else {
+                OutlinedButton(
+                    onClick = onPause,
+                    enabled = canPause,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                ) {
+                    Text(stringResource(R.string.filter_pause_action))
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(
+                    stringResource(
+                        if (paused || !canPause) R.string.filter_pause_close
+                        else R.string.filter_pause_cancel
+                    )
                 )
             }
         }
-        Text(
-            text = stringResource(R.string.filter_pause_scope_short),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
+    )
 }
 
 /** Bottom brand card plus the two approved benefit rows; no heading of its own on the rows. */
