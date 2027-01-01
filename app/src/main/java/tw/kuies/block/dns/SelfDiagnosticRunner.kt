@@ -4,9 +4,13 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.os.SystemClock
 import java.net.DatagramSocket
+import java.net.InetAddress
 import java.net.Socket
+import java.net.UnknownHostException
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.random.Random
@@ -65,6 +69,11 @@ class SelfDiagnosticRunner(
 
     /** Runs the diagnostic; returns null when the caller cancelled it (never a partial fake result). */
     fun run(): SelfDiagnosticReport? {
+        val runStartedAt = SystemClock.elapsedRealtime()
+        val systemExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "kuies-diagnostic-system").apply { isDaemon = true }
+        }
+        val systemFuture = systemExecutor.submit<SystemResolverDiagnostic> { probeSystemResolver() }
         val manager = context.getSystemService(ConnectivityManager::class.java)
         val underlying = UnderlyingNetworkFinder.find(manager)
         val network = when {
@@ -93,6 +102,7 @@ class SelfDiagnosticRunner(
         )
 
         if (underlying == null || underlying.dnsServers.isEmpty()) {
+            val systemResolver = awaitSystemResolver(systemExecutor, systemFuture, runStartedAt)
             return SelfDiagnosticReport(
                 checkedAtMillis = System.currentTimeMillis(),
                 network = network,
@@ -104,7 +114,8 @@ class SelfDiagnosticRunner(
                 },
                 tls = TlsDiagnostic(DiagnosticState.UNKNOWN),
                 rules = rules,
-                privateDnsMode = privateDnsMode
+                privateDnsMode = privateDnsMode,
+                systemResolver = systemResolver
             )
         }
 
@@ -188,11 +199,16 @@ class SelfDiagnosticRunner(
         if (!finished) {
             pool.shutdownNow()
             cancel()
+            awaitSystemResolver(systemExecutor, systemFuture, runStartedAt)
             return null
         }
-        if (cancelled.get()) return null
+        if (cancelled.get()) {
+            awaitSystemResolver(systemExecutor, systemFuture, runStartedAt)
+            return null
+        }
         val primary = primaryRef.get()
         val backup = backupRef.get()
+        val systemResolver = awaitSystemResolver(systemExecutor, systemFuture, runStartedAt)
         return SelfDiagnosticReport(
             checkedAtMillis = System.currentTimeMillis(),
             network = network,
@@ -200,8 +216,56 @@ class SelfDiagnosticRunner(
             backup = backup,
             tls = SelfDiagnosticPolicy.tls(primary, backup),
             rules = rules,
-            privateDnsMode = privateDnsMode
+            privateDnsMode = privateDnsMode,
+            systemResolver = systemResolver
         )
+    }
+
+    /**
+     * Uses Android's system resolver for the fixed public test domain only. This path may be the
+     * VPN's own DNS (off/automatic) or Android Private DNS (strict); it never measures the App's
+     * DoH endpoint health and never reads or logs the resolved addresses.
+     */
+    private fun probeSystemResolver(): SystemResolverDiagnostic {
+        val startedAt = SystemClock.elapsedRealtime()
+        return try {
+            val addresses = InetAddress.getAllByName(SelfDiagnosticPolicy.PROBE_DOMAIN)
+            val elapsed = SystemClock.elapsedRealtime() - startedAt
+            SystemResolverDiagnostic(
+                state = if (addresses.isNotEmpty()) DiagnosticState.OK else DiagnosticState.FAILED,
+                addressCount = addresses.size,
+                elapsedMillis = elapsed
+            )
+        } catch (unknown: UnknownHostException) {
+            SystemResolverDiagnostic(
+                state = DiagnosticState.FAILED,
+                elapsedMillis = SystemClock.elapsedRealtime() - startedAt
+            )
+        } catch (error: Exception) {
+            SystemResolverDiagnostic(
+                state = DiagnosticState.UNKNOWN,
+                elapsedMillis = SystemClock.elapsedRealtime() - startedAt
+            )
+        }
+    }
+
+    private fun awaitSystemResolver(
+        executor: java.util.concurrent.ExecutorService,
+        future: Future<SystemResolverDiagnostic>,
+        runStartedAt: Long
+    ): SystemResolverDiagnostic {
+        val remaining = (TOTAL_BOUND_MILLIS - (SystemClock.elapsedRealtime() - runStartedAt))
+            .coerceAtLeast(100L)
+        return try {
+            future.get(remaining, TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            future.cancel(true)
+            SystemResolverDiagnostic(DiagnosticState.UNKNOWN)
+        } catch (_: Exception) {
+            SystemResolverDiagnostic(DiagnosticState.UNKNOWN)
+        } finally {
+            executor.shutdownNow()
+        }
     }
 
     private fun probe(transport: DohTransport): EndpointDiagnostic {

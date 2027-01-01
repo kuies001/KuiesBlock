@@ -149,6 +149,7 @@
     <!-- 個別 App 防護：預設全部保護，關閉代表該 App 完全略過 VPN。 -->
     <string name="app_protection_title">個別 App 防護</string>
     <string name="app_protection_note">開啟開關＝有防護（走 KuiesBlock VPN）；關閉＝排除防護（完全略過 VPN，改用系統網路）。</string>
+    <string name="app_protection_strict_note">私人 DNS 已接管本機，個別 App 防護目前無法套用；設定會保留。</string>
     <string name="app_protection_tab_all">全部 App</string>
     <string name="app_protection_tab_excluded">已排除防護 (%1$d)</string>
     <string name="app_protection_state_protected">有防護</string>
@@ -179,7 +180,7 @@
     <string name="dns_health_success_rate_short">成功率</string>
     <string name="dns_health_latency_short">平均延遲</string>
     <string name="dns_health_fallback_short">備援切換</string>
-    <string name="dns_health_strict_warning">私人 DNS 可能繞過本機，統計僅含 App 流量</string>
+    <string name="dns_health_strict_warning">私人 DNS 已接管本機，統計僅含 App 流量</string>
     <string name="dns_health_history_title">最近 24 個小時狀態</string>
     <string name="dns_health_history_legend_ok">正常</string>
     <string name="dns_health_history_legend_partial">部分</string>
@@ -201,6 +202,7 @@
     <string name="self_diagnostic_primary">主 DNS</string>
     <string name="self_diagnostic_backup">備援 DNS</string>
     <string name="self_diagnostic_tls">TLS</string>
+    <string name="self_diagnostic_system">Android 系統解析</string>
     <string name="self_diagnostic_rules">本機規則</string>
     <string name="self_diagnostic_untested">未測</string>
     <string name="self_diagnostic_checking">檢查中</string>

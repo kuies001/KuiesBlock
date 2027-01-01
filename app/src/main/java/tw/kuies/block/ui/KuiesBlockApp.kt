@@ -1101,6 +1101,7 @@ fun KuiesBlockApp(
             excludedPackages = excludedPackages,
             status = appProtectionStatus,
             protectionRunning = KuiesVpnService.isRunning,
+            strictPrivateDns = effectivePrivateDnsMode == PrivateDnsMode.HOSTNAME,
             onSetProtected = { packageName, protected ->
                 setAppProtected(packageName, protected)
             },

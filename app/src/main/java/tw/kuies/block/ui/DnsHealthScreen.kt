@@ -376,6 +376,7 @@ private fun SelfDiagnosticCard(
                 DiagnosticLine(stringResource(R.string.self_diagnostic_primary), DiagnosticState.NOT_TESTED, stringResource(R.string.self_diagnostic_untested))
                 DiagnosticLine(stringResource(R.string.self_diagnostic_backup), DiagnosticState.NOT_TESTED, stringResource(R.string.self_diagnostic_untested))
                 DiagnosticLine(stringResource(R.string.self_diagnostic_tls), DiagnosticState.NOT_TESTED, stringResource(R.string.self_diagnostic_untested))
+                DiagnosticLine(stringResource(R.string.self_diagnostic_system), DiagnosticState.NOT_TESTED, stringResource(R.string.self_diagnostic_untested))
                 DiagnosticLine(stringResource(R.string.self_diagnostic_rules), DiagnosticState.NOT_TESTED, stringResource(R.string.self_diagnostic_untested))
             }
 
@@ -396,6 +397,7 @@ private fun SelfDiagnosticCard(
                 DiagnosticLine(stringResource(R.string.self_diagnostic_primary), DiagnosticState.NOT_TESTED, checking, running = true)
                 DiagnosticLine(stringResource(R.string.self_diagnostic_backup), DiagnosticState.NOT_TESTED, checking, running = true)
                 DiagnosticLine(stringResource(R.string.self_diagnostic_tls), DiagnosticState.NOT_TESTED, checking, running = true)
+                DiagnosticLine(stringResource(R.string.self_diagnostic_system), DiagnosticState.NOT_TESTED, checking, running = true)
                 DiagnosticLine(stringResource(R.string.self_diagnostic_rules), DiagnosticState.NOT_TESTED, checking, running = true)
                 OutlinedButton(
                     onClick = onCancel,
@@ -427,6 +429,16 @@ private fun SelfDiagnosticCard(
                     label = stringResource(R.string.self_diagnostic_tls),
                     state = report.tls.state,
                     status = SelfDiagnosticPresentation.shortTlsStatus(report.tls)
+                )
+                DiagnosticLine(
+                    label = stringResource(R.string.self_diagnostic_system),
+                    state = report.systemResolver.state,
+                    status = SelfDiagnosticPresentation.shortSystemResolverStatus(report.systemResolver)
+                )
+                Text(
+                    text = SelfDiagnosticPresentation.systemResolverDetail(report.systemResolver),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 val rulesState = if (
                     report.rules.state == tw.kuies.block.filter.LocalFilterState.ACTIVE &&

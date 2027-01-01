@@ -7,6 +7,7 @@ import tw.kuies.block.dns.NetworkKind
 import tw.kuies.block.dns.PrivateDnsMode
 import tw.kuies.block.dns.RuleEffectDiagnostic
 import tw.kuies.block.dns.SelfDiagnosticReport
+import tw.kuies.block.dns.SystemResolverDiagnostic
 import tw.kuies.block.dns.TlsDiagnostic
 import tw.kuies.block.doh.DohFailure
 
@@ -164,6 +165,19 @@ object SelfDiagnosticPresentation {
         DiagnosticState.DEGRADED -> "異常 · 回應異常"
         DiagnosticState.UNKNOWN, DiagnosticState.NOT_TESTED, DiagnosticState.DISABLED -> "未測"
     }
+
+    /** Actual Android system-resolver result; deliberately separate from App DoH endpoint rows. */
+    fun shortSystemResolverStatus(item: SystemResolverDiagnostic): String = when (item.state) {
+        DiagnosticState.OK -> "正常 · ${item.addressCount ?: 0} 個位址"
+        DiagnosticState.FAILED -> "異常 · 無法解析"
+        DiagnosticState.DEGRADED -> "異常 · 回應異常"
+        DiagnosticState.UNKNOWN -> "未測 · 無法判定"
+        DiagnosticState.NOT_TESTED, DiagnosticState.DISABLED -> "未測"
+    }
+
+    fun systemResolverDetail(item: SystemResolverDiagnostic): String =
+        "以固定公開測試網域 example.com 透過 Android 系統解析器查詢，只計位址數量；" +
+            "可能受系統快取影響，不代表 App DoH 端點，也不單獨證明私人 DNS 加密。"
 
     fun shortRulesStatus(
         rules: RuleEffectDiagnostic,

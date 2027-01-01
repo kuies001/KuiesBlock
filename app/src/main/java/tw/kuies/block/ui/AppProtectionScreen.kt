@@ -76,6 +76,7 @@ fun AppProtectionScreen(
     excludedPackages: Set<String>,
     status: AppProtectionStatus,
     protectionRunning: Boolean,
+    strictPrivateDns: Boolean = false,
     onSetProtected: (packageName: String, protected: Boolean) -> Unit,
     onRestoreAll: () -> Unit,
     onBack: () -> Unit,
@@ -170,6 +171,14 @@ fun AppProtectionScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 8.dp)
         )
+        if (strictPrivateDns) {
+            Text(
+                text = stringResource(R.string.app_protection_strict_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
         PrimaryTabRow(
             selectedTabIndex = tab.ordinal,
             containerColor = Color.Transparent,

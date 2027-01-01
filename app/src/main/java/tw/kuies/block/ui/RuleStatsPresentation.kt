@@ -59,7 +59,7 @@ object RuleStatsPresentation {
     /** One short sentence for the status strip. */
     fun activationNote(state: LocalFilterState, pauseRemainingMillis: Long?): String = when (state) {
         LocalFilterState.ACTIVE -> "本機過濾運行中"
-        LocalFilterState.PAUSED_PRIVATE_DNS -> "私人 DNS 可能繞過本機"
+        LocalFilterState.PAUSED_PRIVATE_DNS -> "私人 DNS 已接管本機"
         LocalFilterState.PAUSED_BY_USER -> buildString {
             append("已暫停")
             pauseRemainingMillis?.let { append(" · 剩餘 ${FilterPausePresentation.remainingText(it)}") }
