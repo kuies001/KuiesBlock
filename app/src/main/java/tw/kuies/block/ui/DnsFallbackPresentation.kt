@@ -28,6 +28,9 @@ object DnsFallbackPresentation {
                 "防護未啟動"
             }
         }
+        if (protectionState == ProtectionState.RECONNECTING) {
+            return "正在重新連線"
+        }
         if (!isServiceRunning || protectionState != ProtectionState.ACTIVE) {
             return "防護未啟動"
         }
@@ -55,6 +58,9 @@ object DnsFallbackPresentation {
             } else {
                 DnsFallbackTone.MUTED
             }
+        }
+        if (protectionState == ProtectionState.RECONNECTING) {
+            return DnsFallbackTone.NEUTRAL
         }
         if (!isServiceRunning || protectionState != ProtectionState.ACTIVE) {
             return DnsFallbackTone.MUTED

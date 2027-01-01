@@ -15,6 +15,9 @@ object ProtectionStateRules {
     /** The tunnel is being created and the DNS path is not verified yet. */
     fun afterServiceStarting(): ProtectionState = ProtectionState.STARTING
 
+    /** The network changed and the DNS path on the new network is not verified yet. */
+    fun afterReconnect(): ProtectionState = ProtectionState.RECONNECTING
+
     /** The TUN interface exists and a real DNS round trip succeeded. */
     fun afterDnsVerified(): ProtectionState = ProtectionState.ACTIVE
 

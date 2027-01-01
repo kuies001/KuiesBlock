@@ -119,14 +119,16 @@ object OnboardingPresentation {
     fun protectionActionLabel(state: ProtectionState, isServiceRunning: Boolean = false): String =
         when {
             ProtectionStateRules.isInterceptionActive(state) -> DONE_ACTION
-            state == ProtectionState.STARTING -> STARTING_ACTION
+            state == ProtectionState.STARTING || state == ProtectionState.RECONNECTING ->
+                STARTING_ACTION
             state == ProtectionState.ERROR ->
                 ProtectionPresentation.primaryActionLabel(state, isServiceRunning)
             else -> START_ACTION
         }
 
-    /** False only while a start is in progress, where a second tap could not do anything useful. */
-    fun protectionActionEnabled(state: ProtectionState): Boolean = state != ProtectionState.STARTING
+    /** False only while a start or reconnect is in progress, where a tap is not useful. */
+    fun protectionActionEnabled(state: ProtectionState): Boolean =
+        state != ProtectionState.STARTING && state != ProtectionState.RECONNECTING
 
     /**
      * Page 2's status line.

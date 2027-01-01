@@ -47,6 +47,7 @@ class ProtectionPresentationTest {
         assertEquals("防護已停用", ProtectionPresentation.title(ProtectionState.NOT_AUTHORIZED))
         assertEquals("防護已停用", ProtectionPresentation.title(ProtectionState.AUTHORIZED_IDLE))
         assertEquals("正在啟動防護", ProtectionPresentation.title(ProtectionState.STARTING))
+        assertEquals("正在重新連線", ProtectionPresentation.title(ProtectionState.RECONNECTING))
         assertEquals("防護已啟用", ProtectionPresentation.title(ProtectionState.ACTIVE))
         // The error headline says which failure it was: the tunnel never came up, or it failed
         // while it was running.

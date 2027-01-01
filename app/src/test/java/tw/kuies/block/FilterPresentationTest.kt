@@ -83,6 +83,7 @@ class FilterPresentationTest {
         assertEquals("防護未啟動", labels[ProtectionState.NOT_AUTHORIZED])
         assertEquals("防護未啟動", labels[ProtectionState.AUTHORIZED_IDLE])
         assertEquals("正在啟動防護…", labels[ProtectionState.STARTING])
+        assertEquals("正在重新連線…", labels[ProtectionState.RECONNECTING])
         assertEquals(
             "本機規則生效中（${status.effectiveRuleCount} 條）。",
             labels[ProtectionState.ACTIVE]
@@ -92,10 +93,11 @@ class FilterPresentationTest {
             labels[ProtectionState.ERROR]
         )
 
-        // The four cases the brief asks for are all distinguishable: idle, starting, in effect, failed.
-        assertEquals("the four cases must be distinguishable", 4, labels.values.toSet().size)
+        // The five cases are all distinguishable: idle, starting, reconnecting, in effect, failed.
+        assertEquals("the five cases must be distinguishable", 5, labels.values.toSet().size)
         assertTrue(labels[ProtectionState.ACTIVE]!!.contains("生效中"))
         assertFalse(labels[ProtectionState.STARTING]!!.contains("生效中"))
+        assertFalse(labels[ProtectionState.RECONNECTING]!!.contains("生效中"))
         assertFalse(labels[ProtectionState.ERROR]!!.contains("生效中"))
     }
 
