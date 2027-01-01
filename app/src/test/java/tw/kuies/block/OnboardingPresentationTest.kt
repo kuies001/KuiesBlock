@@ -125,10 +125,21 @@ class OnboardingPresentationTest {
         assertEquals(ProtectionPresentation.title(ProtectionState.STARTING), status)
         assertTrue(status, status.contains("正在啟動防護"))
         assertFalse(OnboardingPresentation.protectionActionEnabled(ProtectionState.STARTING))
+        assertFalse(OnboardingPresentation.protectionActionEnabled(ProtectionState.RECONNECTING))
+        assertEquals(
+            OnboardingPresentation.STARTING_ACTION,
+            OnboardingPresentation.protectionActionLabel(ProtectionState.RECONNECTING)
+        )
+        assertEquals(
+            ProtectionPresentation.title(ProtectionState.RECONNECTING),
+            OnboardingPresentation.protectionStatus(ProtectionState.RECONNECTING)
+        )
 
-        ProtectionState.entries.filter { it != ProtectionState.STARTING }.forEach { state ->
-            assertTrue("state=$state", OnboardingPresentation.protectionActionEnabled(state))
-        }
+        ProtectionState.entries
+            .filter { it != ProtectionState.STARTING && it != ProtectionState.RECONNECTING }
+            .forEach { state ->
+                assertTrue("state=$state", OnboardingPresentation.protectionActionEnabled(state))
+            }
     }
 
     @Test

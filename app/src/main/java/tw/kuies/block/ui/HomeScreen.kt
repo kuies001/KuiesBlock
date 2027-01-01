@@ -216,18 +216,18 @@ private fun ProtectionCard(
     val ext = MaterialTheme.kuies
     val accent = when (state) {
         ProtectionState.ACTIVE -> colors.primary
-        ProtectionState.STARTING -> colors.secondary
+        ProtectionState.STARTING, ProtectionState.RECONNECTING -> colors.secondary
         ProtectionState.ERROR -> colors.error
         ProtectionState.NOT_AUTHORIZED, ProtectionState.AUTHORIZED_IDLE -> colors.onSurfaceVariant
     }
     val containerColor = when (state) {
         ProtectionState.ACTIVE -> colors.primaryContainer
-        ProtectionState.STARTING -> colors.secondaryContainer
+        ProtectionState.STARTING, ProtectionState.RECONNECTING -> colors.secondaryContainer
         ProtectionState.ERROR -> colors.errorContainer
         ProtectionState.NOT_AUTHORIZED, ProtectionState.AUTHORIZED_IDLE -> colors.surfaceVariant
     }
     val iconRes = when (state) {
-        ProtectionState.ACTIVE, ProtectionState.STARTING -> R.drawable.ic_shield
+        ProtectionState.ACTIVE, ProtectionState.STARTING, ProtectionState.RECONNECTING -> R.drawable.ic_shield
         ProtectionState.ERROR -> R.drawable.ic_shield_alert
         ProtectionState.NOT_AUTHORIZED, ProtectionState.AUTHORIZED_IDLE -> R.drawable.ic_shield_off
     }
@@ -237,6 +237,7 @@ private fun ProtectionCard(
             else R.string.home_status_active
         )
         ProtectionState.STARTING -> stringResource(R.string.home_status_starting)
+        ProtectionState.RECONNECTING -> stringResource(R.string.home_status_reconnecting)
         ProtectionState.NOT_AUTHORIZED, ProtectionState.AUTHORIZED_IDLE ->
             stringResource(R.string.home_status_inactive)
         ProtectionState.ERROR -> null
@@ -260,6 +261,7 @@ private fun ProtectionCard(
     }
     val stopsProtection = state == ProtectionState.ACTIVE ||
         state == ProtectionState.STARTING ||
+        state == ProtectionState.RECONNECTING ||
         (state == ProtectionState.ERROR && isServiceRunning)
 
     Box(

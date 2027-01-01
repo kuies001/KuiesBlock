@@ -36,6 +36,13 @@ data class TlsDiagnostic(
     val failure: DohFailure? = null
 )
 
+/** Result of resolving the fixed public test domain through Android's system resolver. */
+data class SystemResolverDiagnostic(
+    val state: DiagnosticState,
+    val addressCount: Int? = null,
+    val elapsedMillis: Long? = null
+)
+
 data class RuleEffectDiagnostic(
     val state: LocalFilterState,
     val usableRuleCount: Int
@@ -53,7 +60,9 @@ data class SelfDiagnosticReport(
     val backup: EndpointDiagnostic,
     val tls: TlsDiagnostic,
     val rules: RuleEffectDiagnostic,
-    val privateDnsMode: PrivateDnsMode
+    val privateDnsMode: PrivateDnsMode,
+    val systemResolver: SystemResolverDiagnostic =
+        SystemResolverDiagnostic(DiagnosticState.NOT_TESTED)
 )
 
 object SelfDiagnosticPolicy {

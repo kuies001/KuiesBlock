@@ -208,7 +208,7 @@ internal fun ShieldMedallion(
                 .border(1.5.dp, accent, CircleShape),
             contentAlignment = Alignment.Center
         ) {
-            if (state == ProtectionState.STARTING) {
+            if (state == ProtectionState.STARTING || state == ProtectionState.RECONNECTING) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(104.dp),
                     color = accent,

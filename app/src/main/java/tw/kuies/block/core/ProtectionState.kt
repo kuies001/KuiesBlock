@@ -16,6 +16,12 @@ enum class ProtectionState {
     /** The tunnel is being created and the first DoH round trip is being verified. */
     STARTING,
 
+    /**
+     * The underlying network changed and the new DNS path is not verified yet. Queries are not
+     * known to work, so this is never presented as active.
+     */
+    RECONNECTING,
+
     /** The tunnel is up and DNS queries are completing through DoH. */
     ACTIVE,
 

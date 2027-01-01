@@ -99,6 +99,7 @@ object FilterPresentation {
         if (!ProtectionStateRules.isInterceptionActive(protectionState)) {
             return when (protectionState) {
                 ProtectionState.STARTING -> "正在啟動防護…"
+                ProtectionState.RECONNECTING -> "正在重新連線…"
                 ProtectionState.ERROR ->
                     ProtectionPresentation.title(protectionState, isServiceRunning)
                 // Nothing is running here, and it is not a failure: a fresh install and a tunnel the

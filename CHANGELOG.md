@@ -2,6 +2,20 @@
 
 本專案遵循語意化版本。以下記錄各版本的實際變更。
 
+## v0.7.6
+
+**主題：網路切換有界重連與 strict 私人 DNS 誠實提示**
+
+### 修正
+
+- **Wi-Fi／行動網路切換防護失敗**：既有切換路徑在 4 秒寬限後若主、備 DoH 都尚未可用，會直接 fail-open 並停在「防護啟動失敗」。新增 `RECONNECTING`（「正在重新連線」）與 10 秒有界重連；期間以真實 DoH 驗證目前可服務的 transport，成功才回 `ACTIVE`，失敗只記 transient 不提前進 fail-open；超過 10 秒才延用既有 fail-open 誠實顯示錯誤。重連期間 primary 連續失敗仍會驗證並切到可用備援；備援關閉時不會用備援 probe 假復原；舊查詢、取消、停止與 Private DNS 變更均以 generation／epoch 排除 stale 結果。查詢仍回 SERVFAIL，不偽造成功。
+- **strict 私人 DNS 提示**：在 Android strict Private DNS（系統接管 DNS 解析）下，首頁／健康與規則命中頁改為確定語意「私人 DNS 已接管本機」；個別 App 防護頁加一行「目前無法套用；設定會保留」。不變更系統私人 DNS、不改全流量 VPN、不假裝本機可攔截。
+- **DNS 健康自我診斷**：新增「Android 系統解析」列，以固定公開測試網域（example.com）透過 Android 系統解析器查詢，只顯示結果與位址數量，與 App DoH 主／備援端點分開；不列於健康成功率分母、不記錄使用者查詢，亦不單獨聲稱私人 DNS 加密已驗證。
+
+### 變更
+
+- 版本 `versionName` → `0.7.6`、`versionCode` → `25`。
+
 ## v0.7.5
 
 **主題：誤擋快速排除收合為單列與點開對話框**

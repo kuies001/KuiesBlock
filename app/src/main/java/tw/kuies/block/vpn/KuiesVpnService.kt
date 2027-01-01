@@ -250,6 +250,22 @@ class KuiesVpnService : VpnService() {
     /** Bounded switch window in which query failures are handover transients, not upstream faults. */
     private val switchFailureGrace = SwitchFailureGrace()
 
+    /** Bounded reconnect budget after the network path disappears; never extended by new events. */
+    private val reconnectWindow = ReconnectWindow()
+
+    /** True while the tunnel is waiting for a verified DoH path after a network change. Main thread. */
+    @Volatile
+    private var reconnectActive = false
+
+    /** Serial for reconnect probes, so a result from a replaced transport is ignored. */
+    private var reconnectProbeEpoch = 0
+
+    private var reconnectProbeInFlight = false
+
+    private val reconnectProbeRunner = Runnable { probeReconnect() }
+
+    private val reconnectTimeoutRunner = Runnable { onReconnectTimeout() }
+
     private var lastUnderlyingTrigger = "event"
 
     /** True while one coalesced evaluation or stability timer is already queued on the main thread. */
@@ -279,6 +295,7 @@ class KuiesVpnService : VpnService() {
      * generation they were started under, so a result that arrives after the tunnel was replaced is
      * discarded instead of corrupting the new one.
      */
+    @Volatile
     private var tunnelGeneration = 0
 
     private var privateDnsObserver: ContentObserver? = null
@@ -355,9 +372,15 @@ class KuiesVpnService : VpnService() {
         transportGeneration++
         pendingSwitch = null
         mainHandler.removeCallbacks(switchVerifyTimeoutRunner)
+        mainHandler.removeCallbacks(reconnectTimeoutRunner)
+        mainHandler.removeCallbacks(reconnectProbeRunner)
         alignScheduled = false
         underlyingSwitcher.reset()
         switchFailureGrace.close()
+        reconnectWindow.clear()
+        reconnectActive = false
+        reconnectProbeInFlight = false
+        reconnectProbeEpoch++
         failingOpen = false
         startupTriedBackup = false
         val fallbackMachine = DnsFallbackMachine(
@@ -796,6 +819,7 @@ class KuiesVpnService : VpnService() {
                     if (wasApplied) {
                         appliedUnderlying = null
                         underlyingSwitcher.onAppliedCleared()
+                        beginReconnect("unusable")
                     }
                     scheduleUnderlyingAlignment("unusable", immediate = wasApplied || wasPending)
                 }
@@ -818,6 +842,7 @@ class KuiesVpnService : VpnService() {
                 // re-declared if its handle comes back, instead of being mistaken for "no change".
                 appliedUnderlying = null
                 underlyingSwitcher.onAppliedCleared()
+                beginReconnect("lost")
             }
             scheduleUnderlyingAlignment("lost", immediate = wasApplied || wasPending)
         }
@@ -892,6 +917,9 @@ class KuiesVpnService : VpnService() {
             }
             if (chosenCandidate == null || decision.action == UnderlyingSwitchAction.NO_CANDIDATE) {
                 Log.w(TAG, "No non-VPN network is available for the tunnel ($trigger).")
+                if (ProtectionStatusHolder.state == ProtectionState.ACTIVE) {
+                    beginReconnect("no_candidate")
+                }
             }
             return
         }
@@ -953,10 +981,17 @@ class KuiesVpnService : VpnService() {
                 appliedUnderlying = chosen
                 underlyingSwitcher.onApplied(chosenCandidate)
                 switchFailureGrace.open(now)
+                if (reconnectActive) {
+                    scheduleReconnectProbe(0L)
+                } else if (previous == null || !previousPresent) {
+                    beginReconnect("no_dns_servers")
+                }
             } else {
                 Log.w(TAG, "The system did not accept the underlying network for the tunnel.")
                 if (previousPresent) {
                     underlyingSwitcher.block(chosenCandidate.handle, now + TransportSwitchPolicy.RETRY_BACKOFF_MILLIS)
+                } else if (reconnectActive) {
+                    scheduleReconnectProbe(ReconnectWindow.PROBE_RETRY_MILLIS)
                 } else {
                     appliedUnderlying = null
                     underlyingSwitcher.onAppliedCleared()
@@ -998,6 +1033,9 @@ class KuiesVpnService : VpnService() {
                 // The declaration was not accepted, so the previous network is still installed.
                 underlyingSwitcher.block(chosenCandidate.handle, now + TransportSwitchPolicy.RETRY_BACKOFF_MILLIS)
                 Log.w(TAG, "The system did not accept the underlying network for the tunnel.")
+            } else if (reconnectActive) {
+                Log.w(TAG, "The system did not accept the underlying network; still reconnecting.")
+                scheduleReconnectProbe(ReconnectWindow.PROBE_RETRY_MILLIS)
             } else {
                 appliedUnderlying = null
                 underlyingSwitcher.onAppliedCleared()
@@ -1013,9 +1051,15 @@ class KuiesVpnService : VpnService() {
         transport = newTransport
         backupTransport = newTransports.backup
         transportGeneration++
+        if (reconnectActive) {
+            // Invalidate any probe still running on the replaced transport and probe the new one.
+            reconnectProbeEpoch++
+            reconnectProbeInFlight = false
+        }
         switchFailureGrace.open(now)
 
-        val canStage = previous != null &&
+        val canStage = !reconnectActive &&
+            previous != null &&
             previousPresent &&
             previousCandidate != null &&
             ProtectionStatusHolder.state != ProtectionState.STARTING &&
@@ -1055,6 +1099,13 @@ class KuiesVpnService : VpnService() {
             probeAttempts = 0
             startupTriedBackup = false
             verifyDnsRoundTrip()
+            return
+        }
+        if (reconnectActive) {
+            scheduleReconnectProbe(0L)
+        } else if (!previousPresent) {
+            beginReconnect("apply_network")
+            scheduleReconnectProbe(0L)
         }
     }
 
@@ -1177,9 +1228,13 @@ class KuiesVpnService : VpnService() {
             underlyingSwitcher.onAppliedCleared()
         }
         closeTransportsAsync(pending.previousTransport, pending.previousBackup)
-        // The new path failed its check and no previous path is usable: let normal failure
-        // handling count subsequent failures immediately instead of hiding a real outage.
-        switchFailureGrace.close()
+        // The new path failed its check and no previous path is usable: keep probing the new path
+        // inside the bounded reconnect window instead of collapsing straight to an error.
+        if (ProtectionStatusHolder.state == ProtectionState.ACTIVE) {
+            beginReconnect("verify_failed")
+        } else {
+            switchFailureGrace.close()
+        }
         logStartupDebug("underlyingDiag action=keepNew detail=$detail")
         scheduleUnderlyingAlignment("verifyFailed", immediate = true)
     }
@@ -1322,6 +1377,8 @@ class KuiesVpnService : VpnService() {
         }
         val probeTransport = transportFor(role)
         val transportGenerationAtStart = transportGeneration
+        val tunnelGenerationAtStart = tunnelGeneration
+        val reconnectEpochAtStart = reconnectProbeEpoch
         if (probeTransport == null) {
             writeBack(query, servfail(query))
             onTransportFailure(role, DohFailure.CONNECT_FAILED, latencyMillis = null)
@@ -1363,6 +1420,17 @@ class KuiesVpnService : VpnService() {
                     DnsFallbackDecision.CANCELLED_BACKUP_PROBE
                 ) {
                     announceFallback(machine.status)
+                }
+                if (reconnectActive) {
+                    mainHandler.post {
+                        if (running && !failingOpen && reconnectActive &&
+                            reconnectEpochAtStart == reconnectProbeEpoch &&
+                            tunnelGenerationAtStart == tunnelGeneration &&
+                            transportGenerationAtStart == transportGeneration
+                        ) {
+                            finishReconnectSuccess()
+                        }
+                    }
                 }
                 writeUpstreamResponse(query, result.responseBytes)
             }
@@ -1422,6 +1490,30 @@ class KuiesVpnService : VpnService() {
         latencyMillis: Long?
     ) {
         DnsStatsRepository.recordFailure()
+        if (reconnectActive) {
+            // The network changed and a verified DoH path is not back yet. Failures during this
+            // bounded window are handover transients, not immediate fail-open evidence. A primary
+            // failure may still move to the verified backup exactly as in steady state.
+            DnsHealthRepository.recordTransientSwitchFailure()
+            logStartupDebug("dnsFailureDuringReconnect role=$role failure=$failure")
+            val machine = fallback
+            if (role == DnsUpstreamRole.PRIMARY &&
+                machine != null &&
+                machine.enabled &&
+                machine.activeRole == DnsUpstreamRole.PRIMARY &&
+                machine.pendingAction == DnsFallbackMachine.PendingAction.NONE
+            ) {
+                when (machine.onQueryFailure(role, SystemClock.elapsedRealtime())) {
+                    DnsFallbackDecision.TRY_BACKUP -> {
+                        Log.w(TAG, "Primary DoH kept failing during reconnect; verifying the backup.")
+                        announceFallback(machine.status)
+                        probeBackupAndSwitch()
+                    }
+                    else -> Unit
+                }
+            }
+            return
+        }
         if (!switchFailureGrace.allowsFailureCounting(SystemClock.elapsedRealtime())) {
             // A handover briefly cancels in-flight connections. Counting those as upstream failures
             // would move to the backup (or fail open) while the network is still settling. The
@@ -1449,6 +1541,160 @@ class KuiesVpnService : VpnService() {
             }
             else -> Unit
         }
+    }
+
+    // --- reconnect after network change -------------------------------------------------------
+
+    /**
+     * Enters the bounded reconnect state after the network path the tunnel rode on disappeared.
+     * The budget starts once and never extends, so a real outage still reaches the normal error.
+     */
+    private fun beginReconnect(trigger: String) {
+        if (!running || failingOpen) return
+        if (ProtectionStatusHolder.state == ProtectionState.STARTING) return
+        val now = SystemClock.elapsedRealtime()
+        if (reconnectWindow.start(now)) {
+            mainHandler.removeCallbacks(reconnectTimeoutRunner)
+            mainHandler.postDelayed(reconnectTimeoutRunner, reconnectWindow.budgetMillis)
+            reconnectActive = true
+            reconnectProbeEpoch++
+            reconnectProbeInFlight = false
+            switchFailureGrace.close()
+            ProtectionStatusHolder.update(
+                ProtectionStateRules.afterReconnect(),
+                null,
+                activeDnsPath
+            )
+            notifications.updateOngoing(
+                getString(R.string.notification_reconnecting_title),
+                getString(R.string.notification_reconnecting_text)
+            )
+            Log.i(TAG, "Protection is reconnecting after a network change ($trigger).")
+        } else if (!reconnectActive) {
+            reconnectActive = true
+        }
+        scheduleReconnectProbe(0L)
+    }
+
+    private fun scheduleReconnectProbe(delayMillis: Long) {
+        if (!running || failingOpen || !reconnectActive) return
+        mainHandler.removeCallbacks(reconnectProbeRunner)
+        mainHandler.postDelayed(reconnectProbeRunner, delayMillis)
+    }
+
+    /** Runs one real DoH round trip on the current transport; retries until success or timeout. */
+    private fun probeReconnect() {
+        if (!running || failingOpen || !reconnectActive) return
+        if (reconnectProbeInFlight) return
+        val executor = workers
+        val machine = fallback
+        val activeRole = machine?.activeRole ?: DnsUpstreamRole.PRIMARY
+        val servingRole = DnsUpstreamServingPolicy.servingRole(
+            failingOpen = failingOpen,
+            enabled = machine?.enabled ?: true,
+            activeRole = activeRole
+        )
+        // When the backup is disabled while it was serving, the primary is the only path that may
+        // return protection to ACTIVE; never treat a successful backup probe as a usable path there.
+        val role = if (servingRole == null &&
+            machine?.pendingAction == DnsFallbackMachine.PendingAction.VERIFY_PRIMARY_FOR_DISABLE
+        ) {
+            DnsUpstreamRole.PRIMARY
+        } else {
+            activeRole
+        }
+        val probe = transportFor(role)
+        if (executor == null || probe == null) {
+            scheduleReconnectProbe(ReconnectWindow.PROBE_RETRY_MILLIS)
+            return
+        }
+        val epoch = reconnectProbeEpoch
+        val tunnelGen = tunnelGeneration
+        val transportGen = transportGeneration
+        reconnectProbeInFlight = true
+        try {
+            executor.execute {
+                DnsHealthRepository.recordProbe()
+                val result = runCatching { probe.exchange(probeQuery()) }.getOrNull()
+                mainHandler.post {
+                    if (epoch == reconnectProbeEpoch) reconnectProbeInFlight = false
+                    if (!running || failingOpen || !reconnectActive || epoch != reconnectProbeEpoch) {
+                        return@post
+                    }
+                    if (tunnelGen != tunnelGeneration || transportGen != transportGeneration) {
+                        scheduleReconnectProbe(TransportSwitchPolicy.STALE_PROBE_RETRY_MILLIS)
+                        return@post
+                    }
+                    if (result is DohResult.Success) {
+                        if (role == DnsUpstreamRole.PRIMARY &&
+                            fallback?.pendingAction ==
+                            DnsFallbackMachine.PendingAction.VERIFY_PRIMARY_FOR_DISABLE
+                        ) {
+                            val current = fallback ?: return@post
+                            if (current.onDisableVerificationSuccess() == DnsFallbackDecision.DISABLED) {
+                                DnsHealthRepository.recordFallbackSwitch()
+                                closeBackupTransport()
+                                announceFallback(DnsFallbackStatus.DISABLED)
+                            }
+                        }
+                        finishReconnectSuccess()
+                    } else {
+                        scheduleReconnectProbe(ReconnectWindow.PROBE_RETRY_MILLIS)
+                    }
+                }
+            }
+        } catch (rejected: RejectedExecutionException) {
+            if (epoch == reconnectProbeEpoch) reconnectProbeInFlight = false
+            scheduleReconnectProbe(ReconnectWindow.PROBE_RETRY_MILLIS)
+        }
+    }
+
+    private fun finishReconnectSuccess() {
+        if (!running || failingOpen || !reconnectActive) return
+        reconnectActive = false
+        reconnectWindow.clear()
+        mainHandler.removeCallbacks(reconnectTimeoutRunner)
+        mainHandler.removeCallbacks(reconnectProbeRunner)
+        switchFailureGrace.close()
+        val machine = fallback
+        if (machine != null) {
+            if (machine.onQuerySuccess(machine.activeRole) ==
+                DnsFallbackDecision.CANCELLED_BACKUP_PROBE
+            ) {
+                announceFallback(DnsFallbackStatus.PRIMARY)
+            }
+        }
+        ProtectionStatusHolder.update(ProtectionState.ACTIVE, null, activeDnsPath)
+        notifications.updateOngoing(
+            getString(R.string.notification_active_title),
+            getString(R.string.notification_active_text)
+        )
+        Log.i(TAG, "Network path verified again; protection is active (dnsPath=${activeDnsPath.name}).")
+    }
+
+    private fun onReconnectTimeout() {
+        if (!running || failingOpen || !reconnectActive) return
+        val now = SystemClock.elapsedRealtime()
+        if (!reconnectWindow.isExpired(now)) {
+            mainHandler.postDelayed(
+                reconnectTimeoutRunner,
+                reconnectWindow.remainingMillis(now).coerceAtLeast(1L)
+            )
+            return
+        }
+        reconnectActive = false
+        reconnectWindow.clear()
+        reconnectProbeEpoch++
+        reconnectProbeInFlight = false
+        mainHandler.removeCallbacks(reconnectProbeRunner)
+        switchFailureGrace.close()
+        val error = if (detectedUnderlying.isEmpty()) {
+            ProtectionError.NO_UNDERLYING_NETWORK
+        } else {
+            ProtectionError.DNS_UNREACHABLE
+        }
+        Log.w(TAG, "Reconnect window expired without a verified DNS path.")
+        requestFailOpen(error)
     }
 
     // --- verification and fail-open -----------------------------------------------------------
@@ -1688,6 +1934,12 @@ class KuiesVpnService : VpnService() {
      * queries rather than holding one request open for two upstream timeouts.
      */
     private fun probeBackupAndSwitch() {
+        val machineBeforeProbe = fallback ?: return
+        if (machineBeforeProbe.pendingAction !=
+            DnsFallbackMachine.PendingAction.PROBE_BACKUP
+        ) {
+            return
+        }
         if (!backupProbeInFlight.compareAndSet(false, true)) return
         val generation = tunnelGeneration
         val transportGenerationAtStart = transportGeneration
@@ -1732,6 +1984,13 @@ class KuiesVpnService : VpnService() {
                             scheduleRecoveryProbe()
                         }
                     } else {
+                        if (reconnectActive) {
+                            mainHandler.postDelayed(
+                                { if (running) probeBackupAndSwitch() },
+                                ReconnectWindow.PROBE_RETRY_MILLIS
+                            )
+                            return@post
+                        }
                         machine.onBackupProbeFailure()
                         announceFallback(DnsFallbackStatus.UNAVAILABLE)
                         val error = (result as? DohResult.Failure)?.failure?.toProtectionError()
@@ -1897,6 +2156,13 @@ class KuiesVpnService : VpnService() {
                             announceFallback(DnsFallbackStatus.DISABLED)
                         }
                     } else {
+                        if (reconnectActive) {
+                            mainHandler.postDelayed(
+                                { if (running) verifyPrimaryForDisable() },
+                                ReconnectWindow.PROBE_RETRY_MILLIS
+                            )
+                            return@post
+                        }
                         if (current.onDisableVerificationFailure() == DnsFallbackDecision.FAIL_OPEN) {
                             Log.w(TAG, "Primary unavailable while disabling the backup; failing open.")
                             announceFallback(DnsFallbackStatus.UNAVAILABLE)
@@ -2010,6 +2276,10 @@ class KuiesVpnService : VpnService() {
         pendingSwitch = null
         transportGeneration++
         switchFailureGrace.close()
+        reconnectActive = false
+        reconnectWindow.clear()
+        reconnectProbeEpoch++
+        reconnectProbeInFlight = false
 
         runCatching { tunnelOutput?.flush() }
         // Closing the tunnel descriptor unblocks the reader thread.

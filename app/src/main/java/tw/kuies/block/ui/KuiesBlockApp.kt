@@ -842,7 +842,7 @@ fun KuiesBlockApp(
 
     fun onToggleProtection() {
         when (ProtectionStatusHolder.state) {
-            ProtectionState.ACTIVE, ProtectionState.STARTING -> {
+            ProtectionState.ACTIVE, ProtectionState.STARTING, ProtectionState.RECONNECTING -> {
                 protectionIntentStore.setProtectionDesiredOn(false)
                 KuiesVpnService.stop(appContext)
                 ProtectionStatusHolder.update(ProtectionStateRules.afterServiceStopped(), null)
@@ -971,7 +971,8 @@ fun KuiesBlockApp(
             // plus the app's existing retry/stop decision for a failure — no second state machine.
             OnboardingPage.START_PROTECTION -> when {
                 ProtectionStateRules.isInterceptionActive(protectionState) -> leaveGuide(completed = true)
-                protectionState == ProtectionState.STARTING -> Unit
+                protectionState == ProtectionState.STARTING ||
+                    protectionState == ProtectionState.RECONNECTING -> Unit
                 else -> onToggleProtection()
             }
         }
@@ -1100,6 +1101,7 @@ fun KuiesBlockApp(
             excludedPackages = excludedPackages,
             status = appProtectionStatus,
             protectionRunning = KuiesVpnService.isRunning,
+            strictPrivateDns = effectivePrivateDnsMode == PrivateDnsMode.HOSTNAME,
             onSetProtected = { packageName, protected ->
                 setAppProtected(packageName, protected)
             },

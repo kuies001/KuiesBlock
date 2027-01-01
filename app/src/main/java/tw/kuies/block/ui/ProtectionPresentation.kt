@@ -65,6 +65,7 @@ object ProtectionPresentation {
         ProtectionState.NOT_AUTHORIZED,
         ProtectionState.AUTHORIZED_IDLE -> "防護已停用"
         ProtectionState.STARTING -> "正在啟動防護"
+        ProtectionState.RECONNECTING -> "正在重新連線"
         ProtectionState.ACTIVE -> "防護已啟用"
         ProtectionState.ERROR ->
             if (isServiceRunning) "防護發生異常" else "防護啟動失敗"
@@ -90,6 +91,8 @@ object ProtectionPresentation {
             "已取得 VPN 授權。啟動防護後，系統 DNS 查詢會加密送出。"
         ProtectionState.STARTING ->
             "正在建立本機 VPN 並確認 DNS 往返正常，尚未開始攔截。"
+        ProtectionState.RECONNECTING ->
+            "網路已切換，正在確認新的 DNS 路徑；恢復前尚未確認攔截。"
         ProtectionState.ACTIVE -> if (dnsPath == DnsPath.SYSTEM_PRIVATE_DNS) {
             "DNS 交由系統私人 DNS 處理；KuiesBlock 未攔截查詢。"
         } else {
@@ -101,7 +104,7 @@ object ProtectionPresentation {
     }
 
     fun primaryActionLabel(state: ProtectionState, isServiceRunning: Boolean = false): String = when (state) {
-        ProtectionState.ACTIVE, ProtectionState.STARTING -> "停用防護"
+        ProtectionState.ACTIVE, ProtectionState.STARTING, ProtectionState.RECONNECTING -> "停用防護"
         ProtectionState.ERROR -> if (isServiceRunning) "停用防護" else "重試啟用"
         ProtectionState.NOT_AUTHORIZED, ProtectionState.AUTHORIZED_IDLE -> "啟用防護"
     }
@@ -113,7 +116,7 @@ object ProtectionPresentation {
      * colour.
      */
     fun actionTone(state: ProtectionState, isServiceRunning: Boolean = false): ProtectionActionTone = when (state) {
-        ProtectionState.STARTING -> ProtectionActionTone.CAUTION
+        ProtectionState.STARTING, ProtectionState.RECONNECTING -> ProtectionActionTone.CAUTION
         ProtectionState.ACTIVE -> ProtectionActionTone.DANGER
         ProtectionState.ERROR ->
             if (isServiceRunning) ProtectionActionTone.DANGER else ProtectionActionTone.ENABLE
@@ -144,6 +147,7 @@ object ProtectionPresentation {
             "未攔截（系統私人 DNS）"
         ProtectionStateRules.isInterceptionActive(state) -> "DNS 攔截中"
         state == ProtectionState.STARTING -> "準備中"
+        state == ProtectionState.RECONNECTING -> "重新連線中"
         state == ProtectionState.ERROR -> "防護異常"
         else -> "尚未攔截"
     }
